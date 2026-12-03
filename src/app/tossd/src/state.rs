@@ -10,11 +10,15 @@
 //!   호스트           `hosts` 스레드들이 변경 시마다 갱신 (`hosts::Events`)
 //!   사이트 아이콘    `icons.rs` 스레드가 배치에 있는 웹페이지 아이콘 버튼의 아이콘을 가져올 때마다 갱신
 //!   Spotify          `spotify.rs` 스레드가 배치에 Spotify 미디어 위젯이 있는 동안 조회할 때마다 갱신
+//!   절전             전원 버튼 감시와 자동 절전 판단(`standby.rs`)
+//!   카드 리더        `cards/` 스레드가 마그네틱 카드와 NFC 태그를 읽을 때마다 갱신(등록된 카드면 그 PC에 `command.run`을 보낸다)
+//!
+//! 절전 중(`set_asleep`)에는 시스템·덱 상태 수집, 덱 자체 리소스 측정, Spotify 조회를 멈추고 호스트에도 측정을 멈추게 한다.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -22,11 +26,13 @@ use std::time::{Duration, Instant};
 
 use toss_proto::MetricInfo;
 
+use crate::cards;
 use crate::device::{Device, DeviceState};
 use crate::hosts::{self, Hosts, HostsState, VaultState};
 use crate::icons::{self, IconMap};
 use crate::spotify::{self, SpotifyState};
 use crate::layout::{self, Edit, Layout, SELF_HOST};
+use crate::standby;
 use crate::sys::{collect_sys, SysState};
 use crate::wifi::{self, WifiCmd, WifiState};
 
@@ -40,6 +46,8 @@ const CATALOG_EVERY: Duration = Duration::from_secs(30);
 /// SSH 토글 요청 후 실제 상태 전환을 폴링하는 횟수와 간격
 const SSH_LOOKS: u32 = 30;
 const SSH_LOOK_EVERY: Duration = Duration::from_millis(100);
+/// 전원 버튼을 이 시간 안에 다시 누르면 무시한다(한 번 누른 것이 절전 진입과 해제로 겹치지 않게)
+const KEY_GAP: Duration = Duration::from_secs(1);
 
 /// 버전 번호가 붙은 상태 컨테이너. 값의 락을 잡은 상태에서 버전을 올리므로,
 /// 버전만 먼저 올라가서 `fresh()`가 새 값을 놓치는 경쟁 상태가 발생하지 않는다.
@@ -164,11 +172,89 @@ pub struct Shared {
     pub spotify: Versioned<SpotifyState>,
     /// Spotify 작업 스레드에 요청(조회 여부, 재생 제어)을 전달하는 채널(호스트 수신을 끄면 없다)
     spotify_tx: OnceLock<Mutex<Sender<spotify::Cmd>>>,
+    /// 카드 리더 상태와 작업 스레드에 요청을 보내는 채널(`cards/`)
+    pub cards: Versioned<cards::CardsState>,
+    cards_tx: OnceLock<Mutex<Sender<cards::Cmd>>>,
+    /// 절전 중인지(`standby.rs`). 들어가고 나오는 일은 `standby_lock`으로 한 번에 하나씩 한다
+    asleep: AtomicBool,
+    standby_lock: Mutex<()>,
+    /// PC 연결이나 화면 조작이 마지막으로 있었던 시각(자동 절전의 기준). 처음에는 데몬이 시작한 시각이다
+    busy_at: Mutex<Option<Instant>>,
+    /// 전원 버튼으로 마지막으로 전환한 시각(`KEY_GAP`)
+    key_at: Mutex<Option<Instant>>,
 }
 
 impl Shared {
     pub fn new(layout: Layout, layout_store: layout::Store, device: Device) -> Self {
-        Self { layout: Versioned::new(layout), layout_store, device, ..Self::default() }
+        Self { layout: Versioned::new(layout), layout_store, device, busy_at: Mutex::new(Some(Instant::now())), ..Self::default() }
+    }
+
+    pub fn asleep(&self) -> bool {
+        self.asleep.load(Ordering::SeqCst)
+    }
+
+    /// 화면 조작이나 PC 연결이 있었음을 기록한다(자동 절전까지의 시간을 다시 센다).
+    pub fn touch(&self) {
+        *self.busy_at.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// 마지막으로 화면 조작이나 PC 연결이 있었던 뒤로 흐른 시간
+    fn quiet(&self) -> Duration {
+        self.busy_at.lock().unwrap().map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
+    /// 절전에 들어가거나(`true`) 나온다. 이미 그 상태면 아무것도 하지 않는다.
+    /// 도우미에 전하지 못하면 상태를 바꾸지 않고 사유 코드(`toss-proto`의 `SLEEP_*`)를 돌려준다.
+    pub fn set_asleep(&self, on: bool, why: &str) -> Result<(), String> {
+        let _turn = self.standby_lock.lock().unwrap();
+        if self.asleep() == on {
+            return Ok(());
+        }
+        self.device.standby(on).map_err(|e| {
+            eprintln!("standby: {e}");
+            toss_proto::SLEEP_UNAVAILABLE.to_string()
+        })?;
+        self.asleep.store(on, Ordering::SeqCst);
+        eprintln!("standby: {}({why})", if on { "절전 진입" } else { "절전 해제" });
+        if !on {
+            self.touch();
+            self.refresh_device();
+        }
+        if let Some(hosts) = self.hosts_ctl.get() {
+            hosts.set_asleep(on);
+        }
+        self.card_cmd(cards::Cmd::Asleep(on));
+        let spotify = self.layout.lock().wants_spotify();
+        self.want_spotify(spotify);
+        Ok(())
+    }
+
+    /// 전원 버튼: 깨어 있으면 절전에 들어가고, 절전 중이면 깨어난다. `KEY_GAP` 안에 다시 누른 것은 무시한다.
+    pub fn power_key(&self) {
+        {
+            let mut at = self.key_at.lock().unwrap();
+            if at.is_some_and(|t| t.elapsed() < KEY_GAP) {
+                return;
+            }
+            *at = Some(Instant::now());
+        }
+        let _ = self.set_asleep(!self.asleep(), "전원 버튼");
+    }
+
+    /// 카드 리더 작업 스레드에 요청을 보낸다.
+    pub fn card_cmd(&self, cmd: cards::Cmd) {
+        if let Some(tx) = self.cards_tx.get() {
+            let _ = tx.lock().unwrap().send(cmd);
+        }
+    }
+
+    /// 자동 절전을 켜거나 끄고 저장한 뒤 UI 클라이언트에 알린다.
+    pub fn set_auto_sleep(&self, on: bool) {
+        if let Err(e) = self.device.set_auto_sleep(on) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
     }
 
     /// 배치를 수정한다. 규칙에 맞으면 반영해 저장하고, 위반이면 거절한다. 어느 쪽이든 모든 UI 클라이언트에 현재 배치를 전송해
@@ -196,10 +282,10 @@ impl Shared {
         self.want_spotify(spotify);
     }
 
-    /// Spotify 작업 스레드에 배치에 Spotify 미디어 위젯이 있는지 알린다.
+    /// Spotify 작업 스레드에 배치에 Spotify 미디어 위젯이 있는지 알린다. 절전 중에는 조회하지 않게 한다.
     fn want_spotify(&self, on: bool) {
         if let Some(tx) = self.spotify_tx.get() {
-            let _ = tx.lock().unwrap().send(spotify::Cmd::Want(on));
+            let _ = tx.lock().unwrap().send(spotify::Cmd::Want(on && !self.asleep()));
         }
     }
 
@@ -304,20 +390,6 @@ impl Shared {
         });
     }
 
-    /// 덱을 절전 상태로 전환한다. Wi-Fi 매직 패킷으로만 깨울 수 있으므로 Wi-Fi에 연결된 상태에서만 허용한다.
-    /// 실패 시 사유 코드(`toss-proto`의 `SLEEP_*`)를 반환한다.
-    pub fn try_sleep(&self) -> Result<(), String> {
-        if self.wifi.lock().phase != "connected" {
-            return Err(toss_proto::SLEEP_NO_WIFI.into());
-        }
-        self.device.sleep().map_err(|e| {
-            eprintln!("device: {e}");
-            toss_proto::SLEEP_UNAVAILABLE.to_string()
-        })?;
-        eprintln!("device: 절전 진입");
-        Ok(())
-    }
-
     pub fn wifi_cmd(&self, cmd: WifiCmd) {
         if let Some(tx) = self.wifi_tx.get() {
             let _ = tx.send(cmd);
@@ -377,7 +449,11 @@ impl hosts::Events for Shared {
     }
 
     fn sleep(&self) -> Result<(), String> {
-        self.try_sleep()
+        self.set_asleep(true, "PC 요청")
+    }
+
+    fn wake(&self) -> Result<(), String> {
+        self.set_asleep(false, "PC 요청")
     }
 
     fn vault(&self, state: VaultState) {
@@ -385,21 +461,27 @@ impl hosts::Events for Shared {
     }
 }
 
-/// 1초마다 시스템 상태와 기기 상태를 갱신한다.
+/// 1초마다 시스템 상태와 기기 상태를 갱신한다(절전 중에는 쉰다).
 fn feed_sys(shared: Arc<Shared>) {
     thread::spawn(move || loop {
-        shared.sys.set(collect_sys());
-        shared.refresh_device();
+        if !shared.asleep() {
+            shared.sys.set(collect_sys());
+            shared.refresh_device();
+        }
         thread::sleep(Duration::from_secs(1));
     });
 }
 
-/// 덱 자체 자원 측정: 측정 가능한 항목 목록을 주기적으로 갱신하고, 1초마다 자원 미터 위젯이 표시 중인 항목만 샘플링한다.
+/// 덱 자체 자원 측정: 측정 가능한 항목 목록을 주기적으로 갱신하고, 1초마다 자원 미터 위젯이 표시 중인 항목만 샘플링한다(절전 중에는 쉰다).
 fn feed_own_meters(shared: Arc<Shared>) {
     thread::spawn(move || {
         let mut sampler = toss_meter::Sampler::new();
         let mut listed: Option<Instant> = None;
         loop {
+            if shared.asleep() {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
             if listed.is_none_or(|at| at.elapsed() >= CATALOG_EVERY) {
                 listed = Some(Instant::now());
                 let list = sampler.catalog();
@@ -416,7 +498,7 @@ fn feed_own_meters(shared: Arc<Shared>) {
 /// 백그라운드 상태 수집 스레드들을 시작한다.
 /// `wpa_ctrl`은 `wpa_supplicant` 제어 소켓 경로(`wifi.rs`), `host`는 호스트 수신 주소와 덱 키/페어링 저장 디렉터리다
 /// (`None`이면 호스트 수신을 비활성화한다).
-pub fn spawn_feeds(shared: &Arc<Shared>, wpa_ctrl: PathBuf, host: Option<(SocketAddr, PathBuf)>) {
+pub fn spawn_feeds(shared: &Arc<Shared>, wpa_ctrl: PathBuf, host: Option<(SocketAddr, PathBuf)>, reader: Option<String>) {
     shared.refresh_device();
     feed_sys(shared.clone());
     feed_own_meters(shared.clone());
@@ -426,12 +508,40 @@ pub fn spawn_feeds(shared: &Arc<Shared>, wpa_ctrl: PathBuf, host: Option<(Socket
     let icons_tx = icons::spawn(host.as_ref().map(|(_, dir)| icons::dir_under(dir)), move |map| icons_to.icons.set(map));
     let _ = shared.icons_tx.set(Mutex::new(icons_tx));
     if let Some((addr, data_dir)) = host {
-        let hosts = hosts::spawn(addr, data_dir, crate::sys::hostname(), shared.clone());
+        let hosts = hosts::spawn(addr, data_dir.clone(), crate::sys::hostname(), shared.clone());
         let (to_ui, to_widget) = (shared.clone(), shared.clone());
         let tx = spotify::spawn(hosts.spotify_link(), move |state| to_ui.spotify.set(state), move |widget, ok, error| to_widget.set_result(widget, ok, error));
         let _ = shared.spotify_tx.set(Mutex::new(tx));
         let _ = shared.hosts_ctl.set(hosts);
+        if let Some(port) = reader {
+            let (to_ui, to_host) = (shared.clone(), shared.clone());
+            let cards_tx = cards::spawn(
+                port,
+                data_dir,
+                move |state| to_ui.cards.set(state),
+                move |card| to_host.action(&card.host, toss_proto::ACTION_COMMAND_RUN, serde_json::json!({ "id": card.command }), None),
+            );
+            let _ = shared.cards_tx.set(Mutex::new(cards_tx));
+        }
+        let (look, doze) = (shared.clone(), shared.clone());
+        standby::spawn_auto_sleep(
+            move || {
+                let (paired, connected) = {
+                    let hosts = look.hosts.lock();
+                    (hosts.hosts.len(), hosts.hosts.iter().filter(|h| h.connected).count())
+                };
+                if connected > 0 {
+                    look.touch();
+                }
+                (look.device.auto_sleep(), look.asleep(), paired, connected, look.quiet())
+            },
+            move || {
+                let _ = doze.set_asleep(true, "연결된 PC 없음");
+            },
+        );
     }
+    let key = shared.clone();
+    standby::spawn_power_key(move || key.power_key());
     let (watched, icons, spotify) = {
         let layout = shared.layout.lock();
         ((layout.watched(), layout.audio_hosts()), layout.icon_urls(), layout.wants_spotify())
@@ -509,5 +619,45 @@ mod tests {
         assert_eq!(cur, [(SELF_HOST.to_string(), 1), ("b".to_string(), 4)].into());
         assert!(replace_hosts(&mut cur, BTreeMap::new()));
         assert_eq!(cur.len(), 1);
+    }
+
+    /// 절전 전환은 도우미에 한 번씩만 전하고, 도우미에 닿지 못하면 상태를 바꾸지 않는다.
+    /// 전원 버튼은 누를 때마다 전환하되 바로 다시 누른 것(`KEY_GAP` 안)은 무시한다.
+    #[test]
+    fn the_power_key_toggles_standby_through_the_helper() {
+        use std::io::BufRead;
+        assert_eq!(Shared::default().set_asleep(true, "test"), Err(toss_proto::SLEEP_UNAVAILABLE.to_string()));
+
+        let dir = std::env::temp_dir().join(format!("tossd-test-standby-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("backlight")).unwrap();
+        let fifo = dir.join("helper");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let shared = Shared::new(Layout::default(), layout::Store::default(), Device::at(&dir.join("backlight"), &fifo, &dir.join("settings.json")));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        thread::spawn(move || {
+            let f = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+            for line in std::io::BufReader::new(f).lines() {
+                let _ = tx.send(line.unwrap());
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while shared.set_asleep(true, "test").is_err() {
+            assert!(!shared.asleep());
+            assert!(Instant::now() < until, "도우미가 FIFO를 열지 않음");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let heard = |want: &str| assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), want);
+        heard("standby on");
+        assert!(shared.asleep());
+        shared.set_asleep(true, "test").unwrap();
+        shared.power_key();
+        heard("standby off");
+        assert!(!shared.asleep());
+        shared.power_key();
+        assert!(!shared.asleep() && rx.recv_timeout(Duration::from_millis(200)).is_err(), "곧바로 다시 누른 것이 반영됨");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,4 @@
-// 설정 리스트 섹션: 상단 라벨(`label`)과 우측 액션 버튼(`keyText` — 탭 시 `keyTapped`), 아래 패널 내부에 스크롤 가능한 행 목록을 배치한다.
+// 설정 리스트 섹션: 상단 라벨(`label`)과 우측 액션 버튼(`keyText` — 탭 시 `keyTapped`, 비어 있으면 버튼 없음), 아래 패널 내부에 스크롤 가능한 행 목록을 배치한다.
 // 항목이 없으면 패널 대신 `emptyText`를 표시한다. Wi-Fi AP 목록(`WifiPage`)과 페어링 기기 목록(`DevicesPage`)에서 사용한다.
 //
 // `rows`에 데이터 배열을 넣고 델리게이트(`delegate`, 보통 `SettingsRow`)는 `index`로 `list.rows[index]`를 참조한다:
@@ -47,6 +47,7 @@ Item {
         }
         Button {
             anchors { right: parent.right; bottom: parent.bottom; bottomMargin: 4 }
+            visible: root.keyText !== ""
             width: root.keyWidth
             height: 40
             enabled: root.keyEnabled

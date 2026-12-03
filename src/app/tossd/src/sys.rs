@@ -126,11 +126,6 @@ pub fn addresses() -> Vec<String> {
         .collect()
 }
 
-/// 절전 상태의 덱을 깨울 때 사용할 Wi-Fi MAC 주소. Wi-Fi가 없으면 빈 문자열
-pub fn wake_mac() -> String {
-    read_trim(&format!("/sys/class/net/{WLAN}/address")).unwrap_or_default()
-}
-
 pub fn hostname() -> String {
     read_trim("/proc/sys/kernel/hostname").unwrap_or_default()
 }

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use tungstenite::{accept, Error as WsError, Message, WebSocket};
 
+use crate::cards;
 use crate::device::Device;
 use crate::hosts;
 use crate::layout;
@@ -41,12 +42,13 @@ struct Seen {
     vault: u64,
     icons: u64,
     spotify: u64,
+    cards: u64,
 }
 
 impl Seen {
     fn new(shared: &Shared) -> Self {
         let never = u64::MAX;
-        Self { sys: never, wifi: never, layout: never, device: never, hosts: never, values: never, meter_infos: never, meter_values: never, audio: never, audio_levels: never, results: never, result_seq: shared.results.lock().seq(), vault: never, icons: never, spotify: never }
+        Self { sys: never, wifi: never, layout: never, device: never, hosts: never, values: never, meter_infos: never, meter_values: never, audio: never, audio_levels: never, results: never, result_seq: shared.results.lock().seq(), vault: never, icons: never, spotify: never, cards: never }
     }
 }
 
@@ -95,6 +97,9 @@ fn push(ws: &mut WebSocket<TcpStream>, shared: &Shared, seen: &mut Seen) -> Resu
     if let Some(spotify) = shared.spotify.fresh(&mut seen.spotify) {
         send(ws, &ServerMsg::Spotify(&spotify))?;
     }
+    if let Some(cards) = shared.cards.fresh(&mut seen.cards) {
+        send(ws, &ServerMsg::Cards(&cards))?;
+    }
     if let Some(results) = shared.results.fresh(&mut seen.results) {
         for (widget, seq, ok, error) in results.since(seen.result_seq) {
             send(ws, &ServerMsg::Result { widget, seq, ok, error })?;
@@ -104,8 +109,9 @@ fn push(ws: &mut WebSocket<TcpStream>, shared: &Shared, seen: &mut Seen) -> Resu
     Ok(())
 }
 
-/// 클라이언트 요청 메시지 1건을 처리한다.
+/// 클라이언트 요청 메시지 1건을 처리한다. 화면에서 온 메시지는 모두 사람이 덱을 쓰고 있다는 뜻이므로 자동 절전 시간을 다시 센다.
 fn handle(shared: &Arc<Shared>, msg: ClientMsg) {
+    shared.touch();
     let msg = match msg.into_edit() {
         Ok(edit) => return shared.edit_layout(edit),
         Err(msg) => msg,
@@ -114,10 +120,15 @@ fn handle(shared: &Arc<Shared>, msg: ClientMsg) {
         ClientMsg::Brightness { value, keep } => shared.set_brightness(value, keep),
         ClientMsg::PowerOff => shared.power_off(),
         ClientMsg::Sleep => {
-            if let Err(why) = shared.try_sleep() {
-                eprintln!("device: 절전 진입 거부({why})");
+            if let Err(why) = shared.set_asleep(true, "화면에서 요청") {
+                eprintln!("device: 절전 진입 실패({why})");
             }
         }
+        ClientMsg::AutoSleep { on } => shared.set_auto_sleep(on),
+        ClientMsg::Active => {}
+        ClientMsg::CardLearn { on } => shared.card_cmd(cards::Cmd::Learn(on)),
+        ClientMsg::CardSave(card) => shared.card_cmd(cards::Cmd::Save(card)),
+        ClientMsg::CardForget { id } => shared.card_cmd(cards::Cmd::Forget(id)),
         ClientMsg::Ssh { on } => shared.set_ssh(on),
         ClientMsg::Look { dark, glass } => shared.set_look(dark, glass),
         ClientMsg::WifiScan => shared.wifi_cmd(WifiCmd::Scan),
@@ -185,9 +196,9 @@ fn serve(stream: TcpStream, shared: Arc<Shared>) -> Result<(), WsError> {
 /// WebSocket 연결을 수락해 연결마다 스레드를 생성한다(반환하지 않음).
 /// `layout_store`는 배치를 읽고 저장하는 저장소다(저장된 파일이 없으면 기본 배치로 시작한다).
 /// `wpa_ctrl`과 `host`는 상태 갱신 스레드에 전달한다(`state.rs`의 `spawn_feeds`).
-pub fn run(listener: TcpListener, layout_store: layout::Store, device: Device, wpa_ctrl: PathBuf, host: Option<(SocketAddr, PathBuf)>) {
+pub fn run(listener: TcpListener, layout_store: layout::Store, device: Device, wpa_ctrl: PathBuf, host: Option<(SocketAddr, PathBuf)>, reader: Option<String>) {
     let shared = Arc::new(Shared::new(layout_store.load(), layout_store, device));
-    spawn_feeds(&shared, wpa_ctrl, host);
+    spawn_feeds(&shared, wpa_ctrl, host, reader);
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else {

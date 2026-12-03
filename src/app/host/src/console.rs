@@ -27,7 +27,8 @@
 //!                                          Discord 동작 목록 `discord_actions`, Discord 상주 연결 상태 `discord_live`)
 //!   POST   /api/decks/<키>/perms           `{"id": "command.run", "on": true}` (`on`이 null이면 기본값으로 초기화)
 //!   POST   /api/decks/<키>/forget          페어링 삭제
-//!   POST   /api/decks/<키>/sleep | wake    절전 전환 / 깨우기 (깨우기는 최대 20초 소요)
+//!   POST   /api/decks/<키>/sleep | wake    덱 절전 전환 / 깨우기
+//!   POST   /api/settings                   `{"wake_on_start": false}` 이 PC의 동작 설정 변경(실행할 때 덱 깨우기)
 //!   POST   /api/commands                   명령 등록 (commands::Command 형식, ID 자동 생성)
 //!   PUT    /api/commands/<id>              명령 수정 (ID 유지)
 //!   DELETE /api/commands/<id>              명령 삭제
@@ -465,13 +466,19 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
         ("POST", ["decks", key, "sleep"]) => {
             let d = deck(key)?;
             let me = store.identity().map_err(|e| (500, format!("키를 읽을 수 없습니다: {e}")))?;
-            let (name, can_wake) = crate::standby::sleep_deck(&me, &d).map_err(|e| (409, e))?;
-            Ok(json!({ "ok": true, "name": name, "can_wake": can_wake }))
+            let name = crate::standby::sleep_deck(&me, &d).map_err(|e| (409, e))?;
+            Ok(json!({ "ok": true, "name": name }))
         }
         ("POST", ["decks", key, "wake"]) => {
             let d = deck(key)?;
-            let addr = crate::standby::wake_deck(&d, || {}).map_err(|e| (409, e))?;
-            Ok(json!({ "ok": true, "addr": addr }))
+            let me = store.identity().map_err(|e| (500, format!("키를 읽을 수 없습니다: {e}")))?;
+            let name = crate::standby::wake_deck(&me, &d).map_err(|e| (409, e))?;
+            Ok(json!({ "ok": true, "name": name }))
+        }
+        ("POST", ["settings"]) => {
+            let on = body()?.get("wake_on_start").and_then(Value::as_bool).ok_or_else(|| bad("wake_on_start(true/false)가 필요합니다".to_string()))?;
+            store.set_wake_on_start(on).map_err(|e| (500, format!("설정을 저장할 수 없습니다: {e}")))?;
+            done()
         }
 
         ("POST", ["commands"]) => {
@@ -578,7 +585,6 @@ fn state(store: &Store, cmds: &Commands, ctx: &Ctx, cfg: &Config) -> Value {
                 "key": d.key,
                 "name": d.name,
                 "addrs": d.addrs,
-                "can_wake": !d.wake.is_empty(),
                 "connected": here.is_some(),
                 "addr": here.map(|(_, addr)| addr.clone()),
                 "perms": perms,
@@ -589,6 +595,7 @@ fn state(store: &Store, cmds: &Commands, ctx: &Ctx, cfg: &Config) -> Value {
     let live = json!({ "held": held, "up": up, "error": error });
     json!({
         "host": { "name": crate::link::host_name(), "os": std::env::consts::OS, "version": env!("CARGO_PKG_VERSION") },
+        "settings": store.settings(),
         "permissions": trust::PERMISSIONS.iter().map(|p| json!({ "id": p.id, "title": p.title, "about": p.about, "default": p.default })).collect::<Vec<_>>(),
         "decks": decks,
         "commands": cmds.list().iter().map(|c| {
@@ -1041,7 +1048,7 @@ mod tests {
     fn permissions_and_commands_are_edited_in_the_same_files_the_cli_uses() {
         let (dir, port, tok) = console("edit");
         let store = Store::open(Some(dir.clone())).unwrap();
-        store.remember(Deck { key: "ab12".into(), name: "deck".into(), addrs: vec!["10.0.0.9".into()], wake: String::new(), perms: Choices::new() }).unwrap();
+        store.remember(Deck { key: "ab12".into(), name: "deck".into(), addrs: vec!["10.0.0.9".into()], perms: Choices::new() }).unwrap();
 
         let (_, st) = call(port, &tok, "GET", "/api/state", "");
         assert_eq!((&st["decks"][0]["name"], &st["decks"][0]["connected"]), (&json!("deck"), &json!(false)));
@@ -1094,7 +1101,7 @@ mod tests {
         let (dir2, file2) = (dir.clone(), file.clone());
         thread::spawn(move || serve(listener, dir2, Some(file2)));
         let store = Store::open(Some(dir.clone())).unwrap();
-        store.remember(Deck { key: "ab12".into(), name: "deck".into(), addrs: Vec::new(), wake: String::new(), perms: Choices::from([("media.info".to_string(), true)]) }).unwrap();
+        store.remember(Deck { key: "ab12".into(), name: "deck".into(), addrs: Vec::new(), perms: Choices::from([("media.info".to_string(), true)]) }).unwrap();
         let perm = |st: &Value, id: &str| st["decks"][0]["perms"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap();
 
         let (_, st) = call(port, &tok, "GET", "/api/state", "");
@@ -1151,7 +1158,7 @@ mod tests {
             let (conn, mut reader) = Conn::establish(stream, &deck_id, false).unwrap();
             let Some(HostMsg::Hello { pair, caps, .. }) = conn.recv::<HostMsg>(&mut reader).unwrap() else { panic!("hello 메시지가 아님") };
             assert!(pair && caps.is_empty());
-            conn.send(&DeckMsg::Hello { proto: toss_proto::PROTO_VERSION, name: "new deck".into(), status: status.into(), addrs: vec!["10.0.0.7".into()], wake: "aa:bb:cc:dd:ee:ff".into() }).unwrap();
+            conn.send(&DeckMsg::Hello { proto: toss_proto::PROTO_VERSION, name: "new deck".into(), status: status.into(), addrs: vec!["10.0.0.7".into()] }).unwrap();
             (conn, reader)
         };
 
@@ -1180,7 +1187,7 @@ mod tests {
         conn.send(&DeckMsg::Paired).unwrap();
         phase("done");
         let decks = Store::open(Some(dir.clone())).unwrap().decks();
-        assert_eq!((decks.len(), decks[0].key.as_str(), decks[0].name.as_str(), decks[0].wake.as_str()), (1, deck_id.id().as_str(), "new deck", "aa:bb:cc:dd:ee:ff"));
+        assert_eq!((decks.len(), decks[0].key.as_str(), decks[0].name.as_str()), (1, deck_id.id().as_str(), "new deck"));
         assert!(decks[0].addrs.contains(&"10.0.0.7".to_string()) && decks[0].perms.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }

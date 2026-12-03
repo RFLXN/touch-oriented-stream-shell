@@ -10,6 +10,8 @@
 //                (연결이 끊긴 동안에는 입력이 데몬으로 전달되지 않음).
 //                덱에 저장된 화면 테마(`device.look`)가 바뀌어 올 때마다 `Theme`에 넣는다(같은 값이 다시 오면 무시해, 토글 직후 늦게 온 이전 값이 화면을 되돌리지 않게 한다). 처음 받기 전까지는 화면을 검게 덮어 두어
 //                기본 테마가 잠깐 비쳤다가 바뀌는 일이 없게 한다(데몬이 3초 안에 답하지 않으면 기본 테마로 연다).
+//                화면을 만질 때마다(맨 위의 `PointHandler`, 다른 부품의 입력을 가로채지 않는다) 데몬에 알려 자동 절전을 미룬다(`DaemonLink.active`).
+//                등록한 카드를 인식해 PC 명령을 보내면 화면 가운데에 카드 이름을 잠깐 띄운다(`shell/CardNotice`).
 //   shell/     화면 뼈대: 데몬 연결(`DaemonLink`), 상단바, 페이지/그리드(`Pager`), 랙, 위젯 슬롯(`WidgetSlot`), 설정 패널 등
 //   kit/       UI 컴포넌트: 디자인 토큰(`Theme` — 용어 및 스타일 규칙 포함), 버튼, 노브, 디스플레이, 인디케이터, 위젯 프레임 등
 //   widgets/   앱별 위젯 컴포넌트. 새 앱을 추가할 때 주로 작업하는 영역
@@ -217,6 +219,10 @@ Window {
             daemonUrl: daemon.url
         }
 
+        CardNotice {
+            cards: daemon.cards
+        }
+
         KeyboardPanel {
             id: keyboard
             width: parent.width
@@ -226,6 +232,14 @@ Window {
     ScreenCorners {
         anchors.fill: parent
         color: win.color
+    }
+
+    Item {
+        anchors.fill: parent
+        z: 999
+        PointHandler {
+            onActiveChanged: if (active) daemon.active()
+        }
     }
 
     Timer {

@@ -66,7 +66,6 @@ pub struct Pairing {
     conn: Arc<Conn>,
     name: String,
     addrs: Vec<String>,
-    wake: String,
     alive: Arc<AtomicBool>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -99,7 +98,7 @@ impl Pairing {
         }
         let alive = start_pings(&a.conn);
         let (tx, rx) = mpsc::channel::<Event>();
-        let Attached { conn, mut reader, name, addrs, wake, .. } = a;
+        let Attached { conn, mut reader, name, addrs, .. } = a;
         let (read_conn, deck_tx) = (conn.clone(), tx.clone());
         thread::spawn(move || loop {
             match read_conn.recv::<DeckMsg>(&mut reader) {
@@ -115,7 +114,7 @@ impl Pairing {
                 }
             }
         });
-        Ok(Begin::Ready(Pairing { store: store.clone(), addr: addr.to_string(), conn, name, addrs, wake, alive, tx, rx, until: Instant::now() + PAIRING_WINDOW, confirmed: false }))
+        Ok(Begin::Ready(Pairing { store: store.clone(), addr: addr.to_string(), conn, name, addrs, alive, tx, rx, until: Instant::now() + PAIRING_WINDOW, confirmed: false }))
     }
 
     /// 덱 이름
@@ -165,7 +164,7 @@ impl Pairing {
 
     /// 덱 정보를 저장한다. 이전에 페어링했던 덱이라도 권한은 기본값으로 초기화한다.
     fn remember(&self) -> std::io::Result<()> {
-        self.store.remember(Deck { key: self.conn.remote.clone(), name: self.name.clone(), addrs: merged_addrs(&self.addr, &self.addrs, &[]), wake: self.wake.clone(), perms: Choices::new() })
+        self.store.remember(Deck { key: self.conn.remote.clone(), name: self.name.clone(), addrs: merged_addrs(&self.addr, &self.addrs, &[]), perms: Choices::new() })
     }
 }
 
@@ -195,7 +194,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
             let (conn, mut reader) = Conn::establish(stream, &Identity::generate().unwrap(), false).unwrap();
             let Some(HostMsg::Hello { pair: true, .. }) = conn.recv::<HostMsg>(&mut reader).unwrap() else { panic!("페어링 hello가 아님") };
-            conn.send(&DeckMsg::Hello { proto: PROTO_VERSION, name: "new deck".into(), status: STATUS_PAIRING.into(), addrs: vec!["10.0.0.7".into(), "evil.example:1".into()], wake: String::new() }).unwrap();
+            conn.send(&DeckMsg::Hello { proto: PROTO_VERSION, name: "new deck".into(), status: STATUS_PAIRING.into(), addrs: vec!["10.0.0.7".into(), "evil.example:1".into()] }).unwrap();
             (Arc::new(conn), reader)
         });
         let Ok(Begin::Ready(pairing)) = Pairing::begin(&store, &Identity::generate().unwrap(), &addr) else { panic!("페어링 시작 실패") };

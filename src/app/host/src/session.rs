@@ -550,8 +550,16 @@ pub fn session(a: Attached, media: &mut Option<Box<dyn MediaControl>>, store: &S
 
     let (read_conn, read_tx) = (conn.clone(), tx.clone());
     let read_thread = thread::spawn(move || {
+        let mut asleep = None;
         let why = loop {
             let wake = match read_conn.recv::<DeckMsg>(&mut reader) {
+                Ok(Some(DeckMsg::Standby { asleep: now })) => {
+                    if asleep.is_some_and(|was| was != now) || (asleep.is_none() && now) {
+                        eprintln!("덱 {}", if now { "절전 중" } else { "깨어남" });
+                    }
+                    asleep = Some(now);
+                    continue;
+                }
                 Ok(Some(DeckMsg::Action { id, name, args })) => Wake::Action(id, name, args),
                 Ok(Some(DeckMsg::Watch { metrics, audio })) => Wake::Watch(metrics.into_iter().filter(|m| m.len() <= 64).take(256).collect(), audio),
                 Ok(Some(DeckMsg::VaultReply { id, ok, error, data })) => Wake::VaultReply(id, if ok { Ok(data) } else { Err(error.chars().filter(|c| !c.is_control()).take(300).collect()) }),
@@ -710,7 +718,7 @@ mod tests {
         });
         let store = Store::open(Some(dir.clone())).unwrap().with_managed(managed.clone());
         let (me, deck_id) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-        store.remember(Deck { key: deck_id.id(), name: "deck".into(), addrs: Vec::new(), wake: String::new(), perms: Choices::new() }).unwrap();
+        store.remember(Deck { key: deck_id.id(), name: "deck".into(), addrs: Vec::new(), perms: Choices::new() }).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -730,7 +738,7 @@ mod tests {
         let (conn, mut reader) = Conn::establish(stream, &deck_id, false).unwrap();
         let conn = Arc::new(conn);
         let Some(HostMsg::Hello { caps, .. }) = conn.recv::<HostMsg>(&mut reader).unwrap() else { panic!("hello 메시지가 아님") };
-        conn.send(&DeckMsg::Hello { proto: PROTO_VERSION, name: "deck".into(), status: STATUS_PAIRED.into(), addrs: Vec::new(), wake: String::new() }).unwrap();
+        conn.send(&DeckMsg::Hello { proto: PROTO_VERSION, name: "deck".into(), status: STATUS_PAIRED.into(), addrs: Vec::new() }).unwrap();
         let pinger = conn.clone();
         thread::spawn(move || {
             while pinger.send(&DeckMsg::Ping).is_ok() {

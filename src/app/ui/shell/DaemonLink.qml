@@ -60,6 +60,10 @@
 //   setSsh(on)                           덱 SSH 활성화/비활성화
 //   setLook(look)                        화면 테마 저장. `look`은 `{dark: true}`처럼 바꿀 항목만 담는다(`dark` / `glass`). 결과는 `device.look`으로 돌아온다
 //   sleep() / powerOff()                 덱 절전 진입 / 전원 종료
+//   setAutoSleep(on)                     연결된 PC가 없을 때의 자동 절전 켜기/끄기(결과는 `device.auto_sleep`)
+//   cardLearn(on) / cardSave(card) / cardForget(id)
+//                                        카드 등록 대기 시작·중지 / 카드 저장(`{id,name,hint,host,command}`) / 삭제. 상태는 `cards`(데몬의 `cards/`)
+//   active()                             화면을 만지고 있음을 알린다(자동 절전까지의 시간을 다시 세게 한다. 10초에 한 번만 보낸다)
 //   wifiScan()                           주변 AP 재스캔
 //   wifiConnect(key, psk)                AP 연결. `key`는 `networks[].key`. `psk`가 빈 문자열이면 저장된 설정 또는 개방형 AP로 연결
 //   wifiForget(key)                      AP의 저장된 접속 정보 삭제
@@ -91,7 +95,7 @@ Item {
     property var catalog: []
     property var results: ({})
     property var wifi: ({ available: false, phase: "idle", networks: [] })
-    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null })
+    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null, auto_sleep: true })
     property var hosts: []
     property var values: ({})
     property var meters: ({})
@@ -103,6 +107,7 @@ Item {
     property var vault: ({ services: [], asking: null })
     property var icons: ({})
     property var spotify: null
+    property var cards: ({ ready: false, error: "", cards: [], learning: false, found: null, last: null, last_seq: 0 })
     property string spotifyView: ""
     property bool spotifyThemed: false
     readonly property var host: {
@@ -123,6 +128,18 @@ Item {
     function setBrightness(value, keep) { send({ type: "brightness", value: value, keep: !!keep }) }
     function powerOff() { send({ type: "power_off" }) }
     function sleep() { send({ type: "sleep" }) }
+    function setAutoSleep(on) { send({ type: "auto_sleep", on: !!on }) }
+    function cardLearn(on) { send({ type: "card_learn", on: !!on }) }
+    function cardSave(card) { send(Object.assign({ type: "card_save" }, card)) }
+    function cardForget(id) { send({ type: "card_forget", id: id }) }
+    property double lastActive: 0
+    function active() {
+        const now = Date.now()
+        if (now - lastActive < 10000)
+            return
+        lastActive = now
+        send({ type: "active" })
+    }
     function setSsh(on) { send({ type: "ssh", on: !!on }) }
     function setLook(look) { send(Object.assign({ type: "look" }, look)) }
     function pairStart() { send({ type: "pair_start" }) }
@@ -189,6 +206,7 @@ Item {
             case "audio_levels": link.audioLevels = m.hosts; break
             case "vault": link.vault = { services: m.services, asking: m.asking }; break
             case "icons": link.icons = m.icons; break
+            case "cards": link.cards = m; break
             case "spotify":
                 link.spotify = {
                     id: "@spotify", name: "Spotify", connected: m.live, linked: m.linked,

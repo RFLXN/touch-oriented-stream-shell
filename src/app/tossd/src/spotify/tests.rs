@@ -92,6 +92,16 @@ fn fake_api(answer: impl Fn(&str, &str) -> (u16, &'static str, Vec<u8>) + Send +
                 buf.extend_from_slice(&chunk[..n]);
             }
             let head = String::from_utf8_lossy(&buf).to_string();
+            let body_len: usize = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))).unwrap_or(0);
+            let have = buf.windows(4).position(|w| w == b"\r\n\r\n").map_or(0, |at| buf.len() - at - 4);
+            let mut left = body_len.saturating_sub(have);
+            while left > 0 {
+                let Ok(n) = s.read(&mut chunk[..left.min(2048)]) else { break };
+                if n == 0 {
+                    break;
+                }
+                left -= n;
+            }
             let mut words = head.split_whitespace();
             let (method, path) = (words.next().unwrap_or_default().to_string(), words.next().unwrap_or_default().to_string());
             let auth = head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or_default().to_string();

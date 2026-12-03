@@ -83,9 +83,12 @@ pub enum HostMsg {
         count: u32,
         data: String,
     },
-    /// 덱을 절전 모드로 전환(`toss-connector sleep` 실행 시 전송). 덱은 sleeping 응답 후 곧바로 절전에 들어간다.
-    /// 절전 중인 덱은 Wi-Fi 매직 패킷으로만 깨울 수 있다(DeckMsg::Hello의 wake 필드 참고).
+    /// 덱을 절전 모드로 전환(`toss-connector sleep` 실행 시 전송). 덱은 sleeping으로 답한 뒤 화면과 터치를 끈다.
+    /// 절전 중에도 덱은 네트워크와 호스트 연결을 유지하므로 연결은 끊기지 않는다(DeckMsg::Standby로 상태를 알린다).
     Sleep,
+    /// 절전 중인 덱을 깨운다. toss-connector가 실행된 뒤(또는 PC가 절전에서 돌아온 뒤) 처음 덱에 붙을 때와
+    /// `toss-connector wake`에서 보낸다. 덱이 깨어 있으면 아무 일도 하지 않는다. 덱은 DeckMsg::Standby로 답한다.
+    Wake,
     /// 호스트에 등록된 명령 목록(덱의 명령 위젯에서 선택 가능한 항목). command.run 권한이 있을 때만 전송한다.
     /// 접속 직후와 목록이 변경될 때마다 전체를 보낸다. 실제 실행 커맨드는 제외하고 id, 이름, 종류 및
     /// 종류별 스펙(단계 목록, 범위)만 전달한다. 목록 전송 직후에는 현재 알고 있는 상태 값(command_value)도 모두 보낸다.
@@ -148,13 +151,12 @@ pub enum DeckMsg {
         status: String,
         #[serde(default)]
         addrs: Vec<String>,
-        /// 절전 중인 덱을 WoWLAN 매직 패킷으로 깨울 때 사용할 Wi-Fi MAC 주소("aa:bb:cc:dd:ee:ff"). 없으면 빈 문자열.
-        /// 호스트가 저장해 둔다(`toss-connector wake`). 이더넷으로는 깨울 수 없고 Wi-Fi 매직 패킷만 동작한다.
-        #[serde(default)]
-        wake: String,
     },
     /// sleep 응답. ok가 true면 곧 절전에 들어가고, false면 reason에 사유(SLEEP_*)가 담긴다.
     Sleeping { ok: bool, reason: String },
+    /// 덱의 절전 상태. 접속 직후, 상태가 바뀔 때, wake 요청을 받았을 때 보낸다.
+    /// 절전 중에는 덱이 화면을 그리지 않으므로 Watch도 비워 보낸다(호스트는 측정을 멈춘다).
+    Standby { asleep: bool },
     /// 페어링 완료(덱이 호스트 키를 저장함)
     Paired,
     /// 연결 거부. 전송 후 덱이 연결을 닫는다. reason은 DENIED_* 중 하나
@@ -239,8 +241,7 @@ pub const DENIED_REJECTED: &str = "rejected";
 pub const DENIED_TIMEOUT: &str = "timeout";
 pub const DENIED_FORGOTTEN: &str = "forgotten";
 
-/// 절전 불가 사유 (DeckMsg::Sleeping의 reason)
-pub const SLEEP_NO_WIFI: &str = "no_wifi";
+/// 절전 불가 사유 (DeckMsg::Sleeping의 reason): 덱에 절전을 처리할 도우미가 없음
 pub const SLEEP_UNAVAILABLE: &str = "unavailable";
 
 /// 덱이 요청할 수 있는 액션 이름

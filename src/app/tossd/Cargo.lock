@@ -929,6 +929,7 @@ name = "tossd"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "blake2",
  "chacha20poly1305",
  "getrandom 0.3.4",
  "image",

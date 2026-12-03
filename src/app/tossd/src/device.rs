@@ -1,22 +1,23 @@
-//! 기기 자체 제어: 화면 밝기, 전원 종료, 절전, SSH 활성화/비활성화, 화면 테마. 화면 설정에서 호출한다.
+//! 기기 자체 제어: 화면 밝기, 전원 종료, 절전, SSH 활성화/비활성화, 화면 테마, 자동 절전. 화면 설정에서 호출한다.
 //!
 //! 데몬은 권한 없는 사용자로 실행되므로 각 작업은 다음 방식으로 처리한다.
 //!   밝기   서비스 시작 시 `src/app/rootfs/etc/init.d/tossd`의 `start_pre`에서 `/sys/class/backlight/*/brightness`의
 //!          소유 그룹을 `tossd`로 열어 주며, 데몬이 해당 파일에 직접 값을 쓴다.
 //!   전원   root로 실행되는 도우미(`src/app/rootfs/usr/libexec/toss-helper`)의 FIFO(`/run/toss-helper`)에 `"poweroff"`를 쓴다.
 //!          도우미가 이를 읽어 일반 종료 절차대로 서비스를 순차 종료한 뒤 전원을 끈다.
-//!   절전   같은 FIFO에 `"sleep"`을 쓴다. 도우미가 WoWLAN(Wi-Fi 매직 패킷)을 활성화하고 얕은 절전(`s2idle`, `/sys/power/state`의 `freeze`)으로 진입한다.
-//!          절전 상태에서 깨우는 수단이 Wi-Fi 매직 패킷뿐이므로 Wi-Fi에 연결되어 있을 때만 허용한다(`state.rs`에서 판단).
+//!   절전   같은 FIFO에 `"standby on"` / `"standby off"`를 쓴다. 도우미가 UI를 끄고 화면을 끄는 일과 그 반대를 맡는다
+//!          (시스템 절전이 아니라 데몬과 네트워크는 깨어 있다. 언제 들어가고 나오는지는 `standby.rs`).
 //!   SSH    같은 FIFO에 `"ssh on"` / `"ssh off"`를 쓴다. 도우미가 SSH 서버(`dropbear`)를 시작하거나 중지하고 기존 세션도 끊는다.
 //!          비활성화하면 22번 포트를 완전히 닫는다(커널에 방화벽이 없어 LAN만 선택적으로 막을 수 없으므로 USB 쪽도 함께 닫힌다).
 //!          유지 여부는 `settings.json`의 `"ssh"` 필드에 저장되며, 부팅 시 `dropbear` 시작 여부도 이 값을 따른다
 //!          (`nix/build-rootfs.sh`에서 `/etc/conf.d/dropbear`의 `start_pre`에 추가한 검사 참고). 값이 없으면 기본으로 열어 둔다.
 //!          현재 열려 있는지 여부는 설정 파일이 아니라 `dropbear` 프로세스가 실제로 동작 중인지로 판별한다.
 //!   테마   UI가 그리는 방식(다크 모드, 유리 효과). 데몬은 값을 저장하고 `device` 상태의 `look`으로 알려 주기만 하며, 실제로 그리는 것은 UI다.
+//!   자동 절전  연결된 PC가 없을 때 스스로 절전에 들어갈지 여부(`auto_sleep`, 기본 켬). 판단은 `standby.rs`가 한다.
 //!
 //! 도우미는 FIFO를 열어 둔 채 요청을 순차 처리하므로, 이전 작업이 진행 중일 때 보낸 명령도 누락되지 않고 대기열에서 처리된다.
 //!
-//! 밝기, SSH, 테마 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
+//! 밝기, SSH, 테마, 자동 절전 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
 //! 테마는 데몬이 시작할 때 읽어 두고, UI가 접속하면 `device` 상태로 받아 그대로 적용한다.
 //! 화면이 완전히 꺼지면 다시 켤 방법이 없으므로 최저 밝기 하한(`BRIGHTNESS_FLOOR`)을 둔다.
 
@@ -25,7 +26,6 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,9 +33,6 @@ use crate::persist;
 
 /// 최저 밝기 비율: 최댓값 대비 비율(최소 1). 이보다 낮게 내려가지 않도록 제한한다.
 const BRIGHTNESS_FLOOR: f32 = 0.04;
-/// 절전 직후 이 시간 내에 들어온 중복 절전 요청은 무시한다. 도우미가 FIFO 명령을 순차 처리하므로,
-/// 연속 입력으로 인해 깨어난 직후 다시 잠드는 현상을 막기 위한 값이다(이 타이머는 절전 중 멈춘다).
-const SLEEP_GAP: Duration = Duration::from_secs(5);
 
 /// UI에 전달하는 기기 상태
 #[derive(Serialize, Clone, PartialEq, Debug, Default)]
@@ -52,6 +49,8 @@ pub struct DeviceState {
     pub can_ssh: bool,
     /// 저장된 화면 테마
     pub look: Look,
+    /// 연결된 PC가 없을 때 자동으로 절전에 들어갈지 여부
+    pub auto_sleep: bool,
 }
 
 /// 화면 테마: UI의 다크 모드와 디스플레이 유리 반사광 효과. 저장된 값이 없으면 라이트 모드에 유리 효과를 켠다.
@@ -80,6 +79,9 @@ struct Saved {
     dark: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     glass: Option<bool>,
+    /// 자동 절전. 없으면 켜진 것으로 본다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_sleep: Option<bool>,
 }
 
 /// 기본값(`Device::default()`)은 아무 장치도 제어하지 않는다(테스트 환경 또는 백라이트 미지원 환경용).
@@ -96,10 +98,10 @@ pub struct Device {
     ssh_service: Option<PathBuf>,
     /// `settings.json` 읽기/수정 동기화용 뮤텍스
     writing: Mutex<()>,
-    /// 마지막으로 절전 진입을 요청한 시각(`SLEEP_GAP` 이내 중복 요청 방지)
-    slept: Mutex<Option<Instant>>,
     /// 현재 화면 테마(시작할 때 `settings.json`에서 읽고, 바꿀 때마다 저장한다)
     look: Mutex<Look>,
+    /// 자동 절전 여부(시작할 때 읽고, 바꿀 때마다 저장한다)
+    auto_sleep: Mutex<bool>,
 }
 
 impl Device {
@@ -118,7 +120,7 @@ impl Device {
     }
 
     #[cfg(test)]
-    fn at(backlight: &Path, helper: &Path, settings: &Path) -> Self {
+    pub(crate) fn at(backlight: &Path, helper: &Path, settings: &Path) -> Self {
         let dir = settings.parent().unwrap();
         Self {
             backlight: Some(backlight.into()),
@@ -131,11 +133,12 @@ impl Device {
         .load_look()
     }
 
-    /// 저장된 화면 테마를 읽어 현재 값으로 둔다(저장하지 않은 항목은 기본값).
+    /// 저장된 화면 테마와 자동 절전 설정을 읽어 현재 값으로 둔다(저장하지 않은 항목은 기본값).
     fn load_look(self) -> Self {
         let saved = self.saved();
         let base = Look::default();
         *self.look.lock().unwrap() = Look { dark: saved.dark.unwrap_or(base.dark), glass: saved.glass.unwrap_or(base.glass) };
+        *self.auto_sleep.lock().unwrap() = saved.auto_sleep.unwrap_or(true);
         self
     }
 
@@ -174,7 +177,21 @@ impl Device {
             ssh: self.ssh_running(),
             can_ssh: self.helper.as_ref().is_some_and(|p| p.exists()) && self.ssh_service.as_ref().is_some_and(|p| p.exists()),
             look: *self.look.lock().unwrap(),
+            auto_sleep: *self.auto_sleep.lock().unwrap(),
         }
+    }
+
+    /// 자동 절전을 켜거나 끄고 저장한다. 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
+    pub fn set_auto_sleep(&self, on: bool) -> Result<(), String> {
+        *self.auto_sleep.lock().unwrap() = on;
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.auto_sleep = Some(on))
+    }
+
+    pub fn auto_sleep(&self) -> bool {
+        *self.auto_sleep.lock().unwrap()
     }
 
     /// 화면 테마를 바꾸고 저장한다(`None`인 항목은 그대로 둔다). 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
@@ -233,15 +250,9 @@ impl Device {
         self.tell("poweroff")
     }
 
-    /// 얕은 절전으로 들어간다(실제 진입까지 약 1초 소요). `SLEEP_GAP` 이내 중복 호출은 무시한다.
-    pub fn sleep(&self) -> Result<(), String> {
-        let mut slept = self.slept.lock().unwrap();
-        if slept.is_some_and(|at| at.elapsed() < SLEEP_GAP) {
-            return Err("방금 절전을 요청했습니다".into());
-        }
-        self.tell("sleep")?;
-        *slept = Some(Instant::now());
-        Ok(())
+    /// 절전에 들어가거나(`true`) 나온다(`false`). 도우미가 순서대로 처리하므로 끝날 때까지 기다리지 않는다.
+    pub fn standby(&self, on: bool) -> Result<(), String> {
+        self.tell(if on { "standby on" } else { "standby off" })
     }
 
     /// 도우미 FIFO에 명령을 전달한다. 도우미가 실행 중이 아니면 블로킹하지 않고 즉시 실패한다.
@@ -269,7 +280,7 @@ mod tests {
     #[test]
     fn brightness_stays_in_range_and_never_goes_black() {
         let (dev, dir) = fake("range", "255\n", "200\n");
-        assert_eq!(dev.state(), DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, ..DeviceState::default() });
+        assert_eq!(dev.state(), DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, auto_sleep: true, ..DeviceState::default() });
         dev.set_brightness(120, false).unwrap();
         assert_eq!(dev.state().brightness, 120);
         dev.set_brightness(0, false).unwrap();
@@ -380,14 +391,27 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(helper.join().unwrap(), "poweroff\n");
-        let fifo3 = fifo.clone();
-        let helper = std::thread::spawn(move || fs::read_to_string(fifo3).unwrap());
-        while dev.sleep().is_err() {
-            assert!(std::time::Instant::now() < until, "도우미가 FIFO를 열지 않음");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        for (on, word) in [(true, "standby on\n"), (false, "standby off\n")] {
+            let fifo3 = fifo.clone();
+            let helper = std::thread::spawn(move || fs::read_to_string(fifo3).unwrap());
+            while dev.standby(on).is_err() {
+                assert!(std::time::Instant::now() < until, "도우미가 FIFO를 열지 않음");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(helper.join().unwrap(), word);
         }
-        assert_eq!(helper.join().unwrap(), "sleep\n");
-        assert_eq!(dev.sleep(), Err("방금 절전을 요청했습니다".to_string()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_sleep_is_on_until_turned_off_and_the_choice_is_kept() {
+        let (dev, dir) = fake("auto", "255", "200");
+        assert!(dev.state().auto_sleep);
+        dev.set_auto_sleep(false).unwrap();
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert!(!dev.state().auto_sleep && !dev.auto_sleep());
+        let text = fs::read_to_string(dir.join("settings.json")).unwrap();
+        assert!(text.contains("\"auto_sleep\": false"), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

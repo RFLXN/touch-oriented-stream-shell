@@ -157,7 +157,7 @@ function draw() {
   $("link").firstElementChild.className = "lamp" + (up ? " on" : "");
   $("link-text").textContent = up ? "덱 연결됨" : state.decks.length ? "덱 연결 안 됨" : "페어링된 덱 없음";
   once("usb", state.usb_addr, () => ($("pair-addr").placeholder = "덱 주소 (USB: " + state.usb_addr + ")"));
-  once("decks", [state.decks, state.permissions], drawDecks);
+  once("decks", [state.decks, state.permissions, state.settings], drawDecks);
   once("pairing", state.pairing, drawPairing);
   once("commands", [state.commands, state.managed], drawCommands);
   once("links", [state.vault, state.discord, state.spotify, state.spotify_callback, state.decks.map((d) => [d.key, d.name])], drawLinks);
@@ -190,15 +190,10 @@ function deckBox(d) {
         h("div", { class: "title" }, d.name, h("span", { class: "tag" + (d.connected ? " on" : "") }, d.connected ? "연결됨 · " + d.addr : "연결 안 됨")),
         h("div", { class: "note mono" }, d.key.slice(0, 12) + "  ·  " + (d.addrs.join(", ") || "알려진 주소 없음"))),
       h("div", { class: "keys" },
-        h("button", { class: "key", disabled: !d.connected, title: "덱이 Wi-Fi에 연결되어 있을 때만 사용할 수 있습니다",
+        h("button", { class: "key", title: "덱의 화면과 터치를 끕니다. 덱의 전원 버튼이나 깨우기로 다시 켭니다",
           onclick: () => act("POST", "/api/decks/" + d.key + "/sleep", null, (r) => r.name + "이(가) 절전 모드로 전환됩니다") }, "절전"),
-        h("button", { class: "key", disabled: d.connected || !d.can_wake, title: d.can_wake ? "덱의 Wi-Fi로 매직 패킷을 전송합니다" : "깨울 Wi-Fi MAC 주소를 아직 모릅니다",
-          onclick: async (e) => {
-            e.target.disabled = true;
-            toast("매직 패킷을 전송했습니다. 깨어나는지 확인 중... (최대 20초)");
-            await act("POST", "/api/decks/" + d.key + "/wake", null, (r) => "깨어났습니다 (" + r.addr + ")");
-            redrawDecks();
-          } }, "깨우기"),
+        h("button", { class: "key", title: "절전 중인 덱을 깨웁니다",
+          onclick: () => act("POST", "/api/decks/" + d.key + "/wake", null, (r) => r.name + "이(가) 깨어났습니다") }, "깨우기"),
         h("button", { class: "key",
           onclick: async () => {
             if (await ask("페어링 해제", d.name + "의 페어링을 이 PC에서 삭제합니다. 덱 설정에서도 이 PC를 삭제해야 다시 페어링할 수 있습니다.", "삭제"))
@@ -208,7 +203,18 @@ function deckBox(d) {
 }
 
 function drawDecks() {
-  $("decks").replaceChildren(...state.decks.map(deckBox));
+  const wake = state.settings.wake_on_start;
+  100 65534 65534 100 65534 65534"decks").replaceChildren(...state.decks.map(deckBox),
+    h("div", { class: "box" },
+      h("div", { class: "row" },
+        h("div", { class: "text" },
+          h("div", { class: "title" }, "실행할 때 덱 깨우기"),
+          h("div", { class: "note" }, "toss-connector가 실행된 뒤(그리고 PC가 절전에서 돌아온 뒤) 처음 덱에 붙을 때 절전 중인 덱을 깨웁니다. 덱은 연결된 PC가 없으면 스스로 절전에 들어갑니다")),
+        h("input", { type: "checkbox", class: "toggle", checked: wake, "aria-label": "실행할 때 덱 깨우기",
+          onchange: async (e) => {
+            const on = e.target.checked;
+            if (!await act("POST", "/api/settings", { wake_on_start: on }, "실행할 때 덱 깨우기: " + (on ? "켬" : "끔"))) redrawDecks();
+          } }))));
 }
 
 const pairText = {

@@ -8,6 +8,8 @@
 //   devices 페어링된 호스트(PC) 목록(`DevicesPage`)   <- `main`의 DEVICES / Paired devices
 //   device  개별 호스트 상세 정보 및 페어링 삭제(`DevicePage`)
 //   vault   덱 금고의 서비스 하나: 키 상태, 허용한 PC와 해제, 키 삭제(`VaultPage`)   <- `main`의 INTEGRATIONS
+//   cards   등록한 카드(마그네틱·NFC) 목록과 삭제(`CardsPage`)   <- `main`의 CARDS
+//   cardAdd 카드 등록(`CardAddPage`). 이 화면에 머무는 동안에만 데몬이 등록 대기 상태다(진입 시 `cardLearn(true)`, 이탈 시 `false`)
 //   pair    새 호스트 페어링(`PairPage`). 이 화면에 머무는 동안에만 페어링 모드가 켜진다
 //           (진입 시 시작하고 이탈 시 중지하며, 페어링 완료 또는 타임아웃으로 모드가 종료되면 `devices`로 복귀한다).
 // 실제 제어는 데몬이 담당한다(`link`로 상태 수신 및 명령 전송).
@@ -37,10 +39,14 @@ DropPanel {
             link.pairStop()
         if (next === "pair" && page !== "pair")
             link.pairStart()
+        if (page === "cardAdd" && next !== "cardAdd")
+            link.cardLearn(false)
+        if (next === "cardAdd" && page !== "cardAdd")
+            link.cardLearn(true)
         page = next
     }
     function back() {
-        show(page === "join" ? "wifi" : page === "device" || page === "pair" ? "devices" : "main")
+        show(page === "join" ? "wifi" : page === "device" || page === "pair" ? "devices" : page === "cardAdd" ? "cards" : "main")
     }
     property bool wasPairing: false
     onPairingChanged: {
@@ -57,6 +63,8 @@ DropPanel {
             join.leave()
         if (page === "pair")
             show("devices")
+        if (page === "cardAdd")
+            show("cards")
     }
     onShownChanged: {
         if (shown !== 0)
@@ -70,6 +78,8 @@ DropPanel {
          : page === "join" && join.network ? join.network.ssid
          : page === "devices" ? "DEVICES"
          : page === "pair" ? "PAIR NEW DEVICE"
+         : page === "cards" ? "CARDS"
+         : page === "cardAdd" ? "ADD CARD"
          : page === "device" && devicePage.host ? devicePage.host.name
          : page === "vault" && vaultPage.service ? vaultPage.service.title.toUpperCase()
          : "SETTINGS"
@@ -123,6 +133,24 @@ DropPanel {
                                                 root.link.hostForget(id)
                                                 root.show("devices")
                                             }, "")
+    }
+    CardsPage {
+        visible: root.page === "cards"
+        anchors.fill: parent
+        cards: root.link ? root.link.cards : ({})
+        hosts: root.hosts
+        onAdd: root.show("cardAdd")
+        onForget: (card) => root.confirmAsked("FORGET CARD", card.name + " will be removed. The card will no longer run anything.", "FORGET", () => root.link.cardForget(card.id), "")
+    }
+    CardAddPage {
+        visible: root.page === "cardAdd"
+        anchors.fill: parent
+        cards: root.link ? root.link.cards : ({})
+        hosts: root.hosts
+        onSave: (card) => {
+            root.link.cardSave(card)
+            root.show("cards")
+        }
     }
     VaultPage {
         id: vaultPage

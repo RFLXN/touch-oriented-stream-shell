@@ -2,6 +2,7 @@
 //!
 //! 덱의 알려진 주소(USB, 이더넷, Wi-Fi)를 순회하며 접속하고, 한 번에 하나의 덱에만 연결한다.
 //! 페어링된 덱이 없으면 연결을 시도하지 않는다.
+//! 실행된 뒤(그리고 PC가 절전에서 돌아온 뒤) 처음 덱에 붙을 때 덱을 깨운다(`standby::Starts`. settings.json의 `wake_on_start`, `--no-wake`로 끔).
 //!
 //! 동일 설정 디렉터리에서는 단일 인스턴스만 실행해야 한다(두 프로세스가 같은 키로 접속하면
 //! 덱이 기존 연결을 끊어 서로 밀어내며 재접속을 반복하게 된다).
@@ -14,11 +15,12 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use toss_proto::STATUS_PAIRED;
+use toss_proto::{HostMsg, STATUS_PAIRED};
 
 use crate::link::{attach, denied_reason, dial_list, explain, merged_addrs, AttachError};
 use crate::media::{self, MediaControl};
 use crate::session::{can, session, show_caps};
+use crate::standby::Starts;
 use crate::store::Store;
 use crate::{console, fail, trust};
 
@@ -73,7 +75,7 @@ impl Notes {
     }
 }
 
-pub fn run(store: &Store, with_console: bool) -> ! {
+pub fn run(store: &Store, with_console: bool, may_wake: bool) -> ! {
     match take_lock(store.dir()) {
         Lock::Held(file) => std::mem::forget(file),
         Lock::Busy => {
@@ -94,6 +96,7 @@ pub fn run(store: &Store, with_console: bool) -> ! {
     let mut quiet = false;
     let mut media: Option<Box<dyn MediaControl>> = None;
     let mut media_said = false;
+    let mut starts = Starts::new();
     loop {
         if media.is_none() {
             match media::open() {
@@ -129,13 +132,11 @@ pub fn run(store: &Store, with_console: bool) -> ! {
                 continue;
             }
             let known = merged_addrs(addr, &a.addrs, &deck.addrs);
-            let wake = if a.wake.is_empty() { deck.wake.clone() } else { a.wake.clone() };
-            if known != deck.addrs || a.name != deck.name || wake != deck.wake {
+            if known != deck.addrs || a.name != deck.name {
                 let name = a.name.clone();
                 let saved = store.update(&deck.key, |d| {
                     d.name = name;
                     d.addrs = known;
-                    d.wake = wake;
                 });
                 if let Err(e) = saved {
                     eprintln!("덱 이름과 주소를 저장하지 못함: {e}");
@@ -143,6 +144,12 @@ pub fn run(store: &Store, with_console: bool) -> ! {
             }
             notes.forget(addr);
             eprintln!("덱 연결됨: {} ({addr}), 허용 권한: {}", a.name, show_caps(&a.caps));
+            if starts.wake_now() && may_wake && store.settings().wake_on_start {
+                match a.conn.send(&HostMsg::Wake) {
+                    Ok(()) => eprintln!("덱을 깨웁니다 (실행할 때 덱 깨우기: toss-connector wake-on-start off로 끌 수 있음)"),
+                    Err(e) => eprintln!("덱 깨우기 전송 실패: {e}"),
+                }
+            }
             *ATTACHED.lock().unwrap() = Some((a.conn.remote.clone(), addr.clone()));
             let ended = session(a, &mut media, store);
             *ATTACHED.lock().unwrap() = None;

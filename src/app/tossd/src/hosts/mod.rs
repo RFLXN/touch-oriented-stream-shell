@@ -163,6 +163,8 @@ pub trait Events: Send + Sync {
     fn result(&self, widget: u32, ok: bool, error: String);
     /// 호스트가 덱 절전을 요청함. 진입 불가 시 사유 코드(`toss-proto`의 `SLEEP_*`)를 반환한다.
     fn sleep(&self) -> Result<(), String>;
+    /// 호스트가 덱을 깨움. 깨우지 못하면 사유를 반환한다.
+    fn wake(&self) -> Result<(), String>;
     /// 금고 상태 변경(서비스 키 등록·연결 여부, 허용한 호스트, 허용 여부를 묻는 중인 요청)
     fn vault(&self, state: VaultState);
 }
@@ -219,8 +221,21 @@ struct Inner {
     entries: Vec<Entry>,
     /// 호스트별 구독: 메트릭 ID 목록과 음량 레벨 구독 여부(배치 내 자원 미터·음량 믹서 위젯에서 파생, `set_watch`)
     watch: BTreeMap<String, Watch>,
+    /// 덱이 절전 중인지. 절전 중에는 모든 호스트에 빈 `Watch`를 보내 측정을 멈추게 한다
+    asleep: bool,
     pairing_until: Option<Instant>,
     pending: Option<Pending>,
+}
+
+impl Inner {
+    /// 이 호스트에 보낼 구독: 절전 중이면 비어 있다
+    fn watch_for(&self, key: &str) -> Watch {
+        if self.asleep {
+            Watch::default()
+        } else {
+            self.watch.get(key).cloned().unwrap_or_default()
+        }
+    }
 }
 
 pub struct Hosts {
@@ -265,13 +280,14 @@ impl Hosts {
 
     /// 덱이 모니터링 중인 호스트 메트릭 목록이나 음량 레벨 구독이 변경되었을 때(배치 수정 시) 변경된 호스트에만 `Watch`를 전송해
     /// 해당 항목만 측정하게 한다. 호출 측(`state.rs`의 `edit_layout`)에서 직렬화를 보장해야 한다.
+    /// 절전 중에는 새 구독을 기억만 하고 보내지 않는다(깨어날 때 `set_asleep`이 보낸다).
     pub fn set_watch(&self, watch: BTreeMap<String, Watch>) {
         let changed: Vec<(Arc<Conn>, Watch)> = {
             let mut inner = self.inner.lock().unwrap();
             let changed = inner
                 .entries
                 .iter()
-                .filter(|e| inner.watch.get(&e.info.id) != watch.get(&e.info.id))
+                .filter(|e| !inner.asleep && inner.watch.get(&e.info.id) != watch.get(&e.info.id))
                 .filter_map(|e| Some((e.conn.clone()?, watch.get(&e.info.id).cloned().unwrap_or_default())))
                 .collect();
             for e in &mut inner.entries {
@@ -284,6 +300,22 @@ impl Hosts {
             changed
         };
         for (conn, w) in changed {
+            let _ = conn.send(&DeckMsg::Watch { metrics: w.metrics, audio: w.audio });
+        }
+    }
+
+    /// 덱의 절전 상태가 바뀌었음을 연결된 모든 호스트에 알리고(`Standby`), 구독을 비우거나(절전) 되돌린다(깨어남).
+    pub fn set_asleep(&self, asleep: bool) {
+        let conns: Vec<(Arc<Conn>, Watch)> = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.asleep == asleep {
+                return;
+            }
+            inner.asleep = asleep;
+            inner.entries.iter().filter_map(|e| Some((e.conn.clone()?, inner.watch_for(&e.info.id)))).collect()
+        };
+        for (conn, w) in conns {
+            let _ = conn.send(&DeckMsg::Standby { asleep });
             let _ = conn.send(&DeckMsg::Watch { metrics: w.metrics, audio: w.audio });
         }
     }
@@ -391,7 +423,7 @@ pub fn spawn(addr: SocketAddr, data_dir: PathBuf, deck_name: String, events: Arc
     let to_ui = events.clone();
     let vault = Vault::open(&data_dir, move |state| to_ui.vault(state));
     let hosts = Arc::new(Hosts {
-        inner: Mutex::new(Inner { entries: store::load(&store), watch: BTreeMap::new(), pairing_until: None, pending: None }),
+        inner: Mutex::new(Inner { entries: store::load(&store), watch: BTreeMap::new(), asleep: false, pairing_until: None, pending: None }),
         next_session: AtomicU64::new(1),
         next_action: AtomicU64::new(1),
         identity: store::load_identity(&data_dir),

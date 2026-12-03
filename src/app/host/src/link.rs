@@ -75,12 +75,6 @@ fn clean_name(name: &str) -> String {
     if name.is_empty() { "deck".to_string() } else { name.to_string() }
 }
 
-/// WoWLAN MAC 주소 검증: "aa:bb:cc:dd:ee:ff" 형식이 아니면 빈 문자열 반환
-fn clean_wake(wake: &str) -> String {
-    let ok = wake.len() == 17 && wake.split(':').count() == 6 && wake.split(':').all(|h| h.len() == 2 && u8::from_str_radix(h, 16).is_ok());
-    if ok { wake.to_ascii_lowercase() } else { String::new() }
-}
-
 pub struct Attached {
     pub conn: Arc<Conn>,
     pub reader: TcpStream,
@@ -91,8 +85,6 @@ pub struct Attached {
     pub status: String,
     /// hello에 실어 보낸 활성 권한 목록
     pub caps: Vec<String>,
-    /// 절전 깨우기용 Wi-Fi MAC 주소 (없으면 빈 문자열)
-    pub wake: String,
 }
 
 /// 덱 연결 실패 원인
@@ -131,13 +123,13 @@ pub fn attach(addr: &str, me: &Identity, pair: bool, caps_for: impl FnOnce(&str)
     conn.send(&HostMsg::Hello { proto: PROTO_VERSION, name: host_name(), os: std::env::consts::OS.to_string(), caps: caps.clone(), pair })
         .map_err(|e| Failed(format!("덱에 hello 전송 실패: {}", why_lost(&e))))?;
     let hello = conn.recv(&mut reader).map_err(|e| Failed(format!("덱의 hello 응답 수신 실패: {}", why_lost(&e))))?;
-    let Some(DeckMsg::Hello { proto, name, status, addrs, wake }) = hello else {
+    let Some(DeckMsg::Hello { proto, name, status, addrs }) = hello else {
         return Err(Failed("덱이 hello로 응답하지 않았습니다".to_string()));
     };
     if proto != PROTO_VERSION {
         return Err(Failed(format!("프로토콜 버전이 다릅니다 (덱 {proto}, 호스트 {PROTO_VERSION}). 양쪽 버전을 맞춰 주세요")));
     }
-    Ok(Some(Attached { conn: Arc::new(conn), reader, name: clean_name(&name), addrs: merged_addrs("", &addrs, &[]), status, caps, wake: clean_wake(&wake) }))
+    Ok(Some(Attached { conn: Arc::new(conn), reader, name: clean_name(&name), addrs: merged_addrs("", &addrs, &[]), status, caps }))
 }
 
 /// 덱이 연결을 거부했을 때 이어서 전송되는 상세 사유를 읽는다.
@@ -206,7 +198,7 @@ mod tests {
     use std::net::TcpListener;
 
     fn deck(key: &str, addrs: &[&str]) -> Deck {
-        Deck { key: key.into(), name: "deck".into(), addrs: addrs.iter().map(|a| a.to_string()).collect(), wake: String::new(), perms: Choices::new() }
+        Deck { key: key.into(), name: "deck".into(), addrs: addrs.iter().map(|a| a.to_string()).collect(), perms: Choices::new() }
     }
 
     /// 페어링된 덱이 없으면 연결을 시도하지 않으며, 있으면 USB 주소를 우선하고 중복 주소는 제거한다.
@@ -235,10 +227,6 @@ mod tests {
         assert_eq!(clean_name("  my\u{7}deck\n"), "mydeck");
         assert_eq!(clean_name(&"가".repeat(200)).chars().count(), NAME_MAX);
         assert_eq!(clean_name("\n"), "deck");
-        assert_eq!(clean_wake("AA:bb:cc:dd:ee:ff"), "aa:bb:cc:dd:ee:ff");
-        for bad in ["", "aa:bb:cc:dd:ee", "aa:bb:cc:dd:ee:zz", "aabbccddeeff", "aa:bb:cc:dd:ee:ff:00"] {
-            assert_eq!(clean_wake(bad), "", "{bad}");
-        }
     }
 
     /// 프로토콜 버전 불일치: Unreachable과 구분해 버전 불일치 실패로 보고한다.
@@ -251,7 +239,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let (conn, mut reader) = Conn::establish(stream, &Identity::generate().unwrap(), false).unwrap();
             let _ = conn.recv::<HostMsg>(&mut reader);
-            conn.send(&DeckMsg::Hello { proto: PROTO_VERSION + 1, name: "deck".into(), status: toss_proto::STATUS_DENIED.into(), addrs: Vec::new(), wake: String::new() }).unwrap();
+            conn.send(&DeckMsg::Hello { proto: PROTO_VERSION + 1, name: "deck".into(), status: toss_proto::STATUS_DENIED.into(), addrs: Vec::new() }).unwrap();
         });
         let got = attach(&addr, &Identity::generate().unwrap(), false, |_| Some(Vec::new()));
         deck.join().unwrap();

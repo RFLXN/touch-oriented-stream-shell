@@ -13,8 +13,10 @@
 //   LAYOUT / Reset layout    기본 배치로 초기화. 확인 다이얼로그를 거친다(`confirmAsked`, 다이얼로그는 `Main`의 `ConfirmDialog`)
 //   DEVICES / Paired devices 페어링된 호스트(PC) 목록 화면으로 이동(`opened("devices")`)
 //   INTEGRATIONS / <서비스>  덱 금고에 보관하는 외부 연동 키(현재는 Discord)의 상태. 서비스 상세 화면으로 이동(`opened("vault:<서비스 id>")`)
-//   POWER / Sleep            덱 절전 진입. 확인 다이얼로그를 거치며 Wi-Fi에 연결되어 있을 때만 동작한다
-//                            (절전 중인 덱은 PC에서 WoWLAN으로 깨울 수 있다: `toss-connector wake`).
+//   CARDS / Cards and tags   등록한 마그네틱 카드와 NFC 태그 화면으로 이동(`opened("cards")`). 카드를 인식하면 연결한 PC 명령을 실행한다
+//   POWER / Sleep            덱 절전 진입(화면과 터치를 끄고 UI가 종료된다). 전원 버튼이나 PC(`toss-connector wake`)로 깨어나므로 확인을 묻지 않는다
+//   POWER / Sleep when no PC is connected
+//                            자동 절전 토글: 페어링된 PC가 모두 연결되지 않은 채 30초가 지나면 절전에 들어간다(`device.auto_sleep`, 덱에 저장)
 //   POWER / Power off        덱 전원 종료. 확인 다이얼로그를 거친다.
 //   (POWER 섹션은 전원 제어가 가능한 기기(`device.can_power`)에서만 표시된다.)
 import QtQuick
@@ -163,18 +165,37 @@ Column {
         }
     }
     SettingsSection {
+        width: parent.width
+        label: "CARDS"
+        SettingsRow {
+            readonly property var cards: root.link ? root.link.cards : ({ ready: false, cards: [] })
+            title: "Cards and tags"
+            note: !cards.ready ? "Card reader not ready"
+                : cards.cards.length === 0 ? "Run a PC command with a magnetic card or NFC tag"
+                : cards.cards.length + (cards.cards.length === 1 ? " card" : " cards")
+            divider: false
+            chevron: true
+            onTapped: root.opened("cards")
+        }
+    }
+    SettingsSection {
         visible: !!root.device.can_power
         width: parent.width
         label: "POWER"
         SettingsRow {
-            id: sleepRow
-            readonly property bool wakeable: root.wifi.phase === "connected"
             title: "Sleep"
-            note: wakeable ? "Wake it from a paired PC" : "Needs Wi-Fi, or it could not be woken"
-            opacity: wakeable ? 1 : Theme.dimmed
-            onTapped: {
-                if (wakeable)
-                    root.confirmAsked("SLEEP", "The deck will sleep. Wake it from a paired PC with: toss-connector wake", "SLEEP", () => root.link.sleep(), "orange")
+            note: "Turn the screen off. Press the power button to wake it"
+            onTapped: root.link.sleep()
+        }
+        SettingsRow {
+            id: autoSleepRow
+            title: "Sleep when no PC is connected"
+            note: "After 30 seconds without a paired PC"
+            onTapped: root.link.setAutoSleep(!root.device.auto_sleep)
+            Toggle {
+                on: !!root.device.auto_sleep
+                interactive: false
+                down: autoSleepRow.pressed
             }
         }
         SettingsRow {

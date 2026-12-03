@@ -17,6 +17,7 @@
 #     모든 사용자에게 활성화되지만 페어링된 덱이 없는 사용자 세션에서는 조용히 연결 대기만 한다.
 #     시스템 사용자(`@system`, 디스플레이 매니저 등)에게는 실행되지 않는다(`ConditionUser=!@system`).
 #     비정상 종료 시 3초 후 재시작하며, 인자 오류(종료 코드 2)나 중복 실행(종료 코드 3)인 경우에는 재시작하지 않는다.
+#   - 실행할 때 절전 중인 덱을 깨운다(`wakeDeck`, 기본 켬). PC를 끄면 덱이 스스로 절전에 들어가고, PC를 켜면 덱도 깨어난다.
 #
 # 권한 및 명령을 NixOS 설정으로 선언할 수 있다(`programs.toss-connector.config`):
 #   programs.toss-connector.config = {
@@ -185,7 +186,7 @@ let
         ${lib.getExe cfg.package} managed check "$rawPath" > $out
       '';
 
-  args = lib.optional (!cfg.console.enable) "--no-console" ++ cfg.extraArgs;
+  args = lib.optional (!cfg.console.enable) "--no-console" ++ lib.optional (!cfg.wakeDeck) "--no-wake" ++ cfg.extraArgs;
 in
 {
   options.programs.toss-connector = {
@@ -216,6 +217,15 @@ in
         GNOME·KDE 등은 이 타깃을 활성화하며, 그렇지 않은 경량 WM 환경에서는 `default.target`으로 변경한다
         (이 경우 WM 시작 시 환경을 systemd에 올려 주어야 GUI 명령이 동작한다:
         `dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP`).
+      '';
+    };
+
+    wakeDeck = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        실행할 때(그리고 PC가 절전에서 돌아왔을 때) 절전 중인 덱을 깨운다. 덱은 연결된 PC가 없으면 스스로 절전에 들어가므로,
+        PC를 켜면 덱도 함께 켜진다. 끄면 `--no-wake`로 실행된다(사용자의 `toss-connector wake-on-start` 설정보다 우선).
       '';
     };
 

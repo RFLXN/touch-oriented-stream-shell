@@ -2,7 +2,8 @@
 //!   리눅스  $XDG_CONFIG_HOME/toss-connector 또는 ~/.config/toss-connector
 //!   윈도우  %APPDATA%\toss-connector
 //!   맥      ~/Library/Application Support/toss-connector
-//! 디렉터리 안에는 key(호스트 키 쌍, 비밀키 포함)와 decks.json(페어링된 덱의 공개키, 이름, 주소 목록, 권한)이 저장된다.
+//! 디렉터리 안에는 key(호스트 키 쌍, 비밀키 포함)와 decks.json(페어링된 덱의 공개키, 이름, 주소 목록, 권한),
+//! settings.json(이 PC의 동작 설정: 실행할 때 덱을 깨울지 `wake_on_start`)이 저장된다.
 //! 디렉터리는 소유자 전용(유닉스에서 0700)으로 생성하며, 기존 디렉터리의 경우 key와 console-token이 외부에 노출되어 있으면 0600으로 교정한다.
 //!
 //! decks.json은 실행 중인 toss-connector, CLI(`toss-connector allow` 등), 웹 콘솔이 동시에 접근할 수 있다.
@@ -28,9 +29,6 @@ pub struct Deck {
     /// 접속 가능한 주소 목록(최근 접속 성공 주소가 맨 앞, 그 뒤로 덱이 알려 준 주소. link::merged_addrs로 정리)
     #[serde(default)]
     pub addrs: Vec<String>,
-    /// 절전 중인 덱을 깨울 때 매직 패킷에 담을 Wi-Fi MAC 주소(덱이 전달). 미확인 시 빈 문자열
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub wake: String,
     /// 사용자가 해당 덱에 직접 설정한 권한(trust 모듈). 생략된 항목은 기본값을 따른다.
     #[serde(default, skip_serializing_if = "Choices::is_empty")]
     pub perms: Choices,
@@ -152,6 +150,41 @@ impl Store {
             Ok::<_, io::Error>(())
         })
     }
+
+    fn settings_path(&self) -> PathBuf {
+        self.dir.join("settings.json")
+    }
+
+    /// 이 PC의 동작 설정. 파일이 없거나 읽을 수 없으면 기본값(경고는 1회 출력)
+    pub fn settings(&self) -> Settings {
+        jsonfile::load_or_report(&self.settings_path(), "복구될 때까지 기본 설정으로 동작합니다").ok().flatten().unwrap_or_default()
+    }
+
+    /// 실행할 때(그리고 PC가 절전에서 돌아왔을 때) 덱을 깨울지 정한다.
+    pub fn set_wake_on_start(&self, on: bool) -> io::Result<()> {
+        jsonfile::edit(&self.settings_path(), |s: &mut Settings| {
+            s.wake_on_start = on;
+            Ok::<_, io::Error>(())
+        })
+    }
+}
+
+/// 이 PC의 동작 설정(settings.json). 없는 항목은 기본값을 쓴다
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// toss-connector가 실행된 뒤(또는 PC가 절전에서 돌아온 뒤) 처음 덱에 붙을 때 덱을 깨운다. 기본값 true
+    #[serde(default = "yes")]
+    pub wake_on_start: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { wake_on_start: true }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// 비밀키나 토큰 파일이 외부에 읽기 가능하면 소유자 전용(0600)으로 권한을 제한한다(파일이 없으면 무시. 유닉스에서만 적용).
@@ -189,7 +222,19 @@ mod tests {
     }
 
     fn deck(key: &str) -> Deck {
-        Deck { key: key.into(), name: "deck".into(), addrs: vec!["a".into()], wake: String::new(), perms: Choices::new() }
+        Deck { key: key.into(), name: "deck".into(), addrs: vec!["a".into()], perms: Choices::new() }
+    }
+
+    /// 실행할 때 덱 깨우기는 설정 파일이 없으면 켜져 있고, 끈 값은 다시 열어도 유지된다. 예전 기록의 `wake`(Wi-Fi MAC) 필드는 무시된다.
+    #[test]
+    fn waking_on_start_is_on_until_turned_off() {
+        let store = temp_store("store-settings");
+        assert!(store.settings().wake_on_start);
+        store.set_wake_on_start(false).unwrap();
+        assert!(!Store::open(Some(store.dir().to_path_buf())).unwrap().settings().wake_on_start);
+        fs::write(store.dir().join("decks.json"), r#"[{"key":"ab","name":"deck","addrs":[],"wake":"aa:bb:cc:dd:ee:ff"}]"#).unwrap();
+        assert_eq!(store.decks().len(), 1);
+        let _ = fs::remove_dir_all(store.dir());
     }
 
     #[test]

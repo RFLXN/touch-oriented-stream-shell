@@ -83,22 +83,33 @@ pub fn forget(store: &Store, prefix: Option<&String>) {
 pub fn sleep(store: &Store, prefix: Option<&String>) {
     let deck = pick_deck(store, prefix);
     match standby::sleep_deck(&identity(store), &deck) {
-        Ok((name, can_wake)) => {
-            println!("{name}이(가) 절전 모드로 전환됩니다. 깨우려면: toss-connector wake");
-            if !can_wake {
-                println!("(이 덱을 깨울 Wi-Fi MAC 주소를 아직 모릅니다. 원격으로 깨우지 못할 수 있습니다)");
-            }
-        }
+        Ok(name) => println!("{name}이(가) 절전 모드로 전환됩니다. 깨우려면 덱의 전원 버튼을 누르거나: toss-connector wake"),
         Err(e) => fail(&e),
     }
 }
 
 pub fn wake(store: &Store, prefix: Option<&String>) {
     let deck = pick_deck(store, prefix);
-    match standby::wake_deck(&deck, || println!("{}에 매직 패킷을 전송했습니다. 깨어나는지 확인 중...", deck.name)) {
-        Ok(addr) => println!("깨어났습니다 ({addr})."),
+    match standby::wake_deck(&identity(store), &deck) {
+        Ok(name) => println!("{name}이(가) 깨어났습니다."),
         Err(e) => fail(&e),
     }
+}
+
+/// 실행할 때 덱 깨우기 설정을 보여 주거나(`None`) 바꾼다(`on` / `off`).
+pub fn wake_on_start(store: &Store, choice: Option<&String>) {
+    let on = match choice.map(String::as_str) {
+        None => {
+            let on = store.settings().wake_on_start;
+            println!("실행할 때 덱 깨우기: {}", if on { "켜짐" } else { "꺼짐" });
+            return;
+        }
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => usage(&format!("on 또는 off를 지정하세요: {other}")),
+    };
+    store.set_wake_on_start(on).unwrap_or_else(|e| fail(&format!("설정을 저장할 수 없습니다: {e}")));
+    println!("실행할 때 덱 깨우기를 {}습니다. 실행 중인 toss-connector에는 다음에 덱에 붙을 때부터 반영됩니다.", if on { "켰" } else { "껐" });
 }
 
 pub fn trust(store: &Store, prefix: Option<&String>) {

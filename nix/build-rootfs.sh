@@ -17,6 +17,8 @@
 # `etc/init.d`, `etc/local.d/*.start`, `usr/bin`, `usr/sbin`, `usr/libexec` 아래 파일에 실행 비트가 없으면 빌드가 실패한다.
 # Alpine 패키지는 설치 스크립트를 실행하지 않으므로(`--no-scripts`) 패키지가 만들던 사용자/그룹은 여기서 직접 생성한다
 # (100부터 사용하지 않는 최소 UID/GID 할당).
+# 낱개 파일은 `install` 대신 `place`(복사 후 chmod)로 넣는다. fakeroot 1.38은 `install`이 만든 파일에 소유자 전용 ACL을 흉내 내어 기록하고,
+# `mke2fs -d`가 그 ACL을 이미지에 옮겨 권한 비트(755)와 달리 root가 아닌 계정이 파일을 읽지도 실행하지도 못하게 된다.
 set -euo pipefail
 
 r=$PWD/rootfs
@@ -24,6 +26,12 @@ mkdir -p "$r"
 
 echo "[rootfs] 기본 rootfs 압축 해제 및 패키지 설치"
 tar xzf "$minirootfs" -C "$r"
+
+place() {
+  mkdir -p "$(dirname "$3")"
+  cp "$2" "$3"
+  chmod "$1" "$3"
+}
 
 overlay() {
   local from=$1 to=$2 plain
@@ -77,8 +85,8 @@ tail -n 1 apk.log
 echo "[rootfs] 설정 적용"
 overlay "$src/src/os/rootfs" "$r"
 
-install -D -m 755 "$tools/bin/reboot-mode" "$r/usr/sbin/reboot-mode"
-install -D -m 755 "$tools/bin/i2c-read" "$r/usr/sbin/i2c-read"
+place 755 "$tools/bin/reboot-mode" "$r/usr/sbin/reboot-mode"
+place 755 "$tools/bin/i2c-read" "$r/usr/sbin/i2c-read"
 mkdir -p "$r/usr/share/sounds/tossfront"
 python3 -I "$src/src/scripts/gen-beep.py" "$r/usr/share/sounds/tossfront/reference.wav"
 
@@ -106,7 +114,7 @@ cp -r "$firmware/." "$r/lib/firmware/"
 chmod -R u+w "$r/lib/firmware"
 
 rel=$(cat "$kernel/kernel.release")
-install -D -m 644 "$kernel/modules.builtin" "$r/lib/modules/$rel/modules.builtin"
+place 644 "$kernel/modules.builtin" "$r/lib/modules/$rel/modules.builtin"
 : >"$r/lib/modules/$rel/modules.dep"
 
 printf '\n# 유선(eth0)과 무선(wlan0)에서만 DHCP 주소를 받는다. usb0은 기기가 주소를 할당하는 쪽이다.\nallowinterfaces eth0 wlan0\n' >>"$r/etc/dhcpcd.conf"
@@ -145,7 +153,7 @@ enable boot tf-data bootmisc hostname sysctl syslog networking alsa
 enable default dropbear local dhcpcd
 
 [ -f "$zoneinfo" ] || { echo "[FAIL] 알 수 없는 시간대: $timezone" >&2; exit 1; }
-install -m 644 "$zoneinfo" "$r/etc/localtime"
+place 644 "$zoneinfo" "$r/etc/localtime"
 if [ "$ntpEnable" = true ]; then
   enable default ntpd
 fi
@@ -160,7 +168,7 @@ else
 fi
 
 if [ "$tossEnable" = true ]; then
-  install -D -m 755 "$tossd/bin/tossd" "$r/usr/bin/tossd"
+  place 755 "$tossd/bin/tossd" "$r/usr/bin/tossd"
   overlay "$tossFiles/src/app/rootfs" "$r"
   overlay "$tossFiles/src/app/ui" "$r/usr/share/toss/ui"
   enable default toss-helper tossd

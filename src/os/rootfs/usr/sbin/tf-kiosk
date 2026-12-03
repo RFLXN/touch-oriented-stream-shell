@@ -10,12 +10,17 @@
 #   video 그룹: 컴포지터가 GPU 렌더링 초기화 시 `/dev/dri/card*`를 직접 연다.
 # 로그는 `/var/log/kiosk.log`(직전 실행 로그는 `kiosk.log.1`)에 남긴다.
 # cage를 띄우기 전에 부팅 스플래시 애니메이션(`splash-play`, initramfs가 띄움)을 종료시킨다.
+# 덱이 절전 중이면(대기 FIFO `/run/toss-standby`가 있으면) 도우미(`toss-helper`의 `standby off`)가 한 줄을 쓸 때까지 UI를 띄우지 않고 기다린다.
 # 화면 캡처: `su -s /bin/sh kiosk -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 grim /tmp/shot.png'`
 
 sleep 1
 
 if ! { : >/dev/tty1; } 2>/dev/null; then
   exec sleep 86400
+fi
+
+if [ -p /run/toss-standby ]; then
+  read -r _ </run/toss-standby
 fi
 
 user=kiosk

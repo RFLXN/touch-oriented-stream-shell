@@ -128,7 +128,7 @@ TCP 위에서 **"길이(2바이트 빅 엔디안) + 페이로드"** 프레임을
 |---|---|---|
 | `paired` | 이미 페어링된 호스트 | 즉시 정상 세션 시작. 단, 호스트가 페어링 요청(`pair: true`)으로 온 경우에는 상태만 알리고 세션을 시작하지 않으며 기존 동작 연결은 건드리지 않음 |
 | `pairing` | 페어링 절차 시작 | 위 흐름 진행 |
-| `denied` | 수락 불가 | 이어서 `denied`(사유)를 보내고 연결 종료. 이 `hello`에는 덱 IP(`addrs`)와 웨이크업 주소(`wake`)를 실어 보내지 않음 — 미등록 피어에게 정보 노출 방지. 프로토콜 버전 불일치로 닫을 때도 이 `hello`만 전송(`proto` 필드로 버전 안내) |
+| `denied` | 수락 불가 | 이어서 `denied`(사유)를 보내고 연결 종료. 이 `hello`에는 덱 IP(`addrs`)를 실어 보내지 않음 — 미등록 피어에게 정보 노출 방지. 프로토콜 버전 불일치로 닫을 때도 이 `hello`만 전송(`proto` 필드로 버전 안내) |
 
 | `denied` 사유 | 의미 |
 |---|---|
@@ -194,6 +194,7 @@ NixOS에서는 시스템 설정으로 권한을 고정할 수도 있다(`program
 - 리소스 미터: `resource.info`가 없으면 해당 PC 행이 흐려지고 수치 자리에 `--`가 뜬다.
 - 음량 믹서: `audio.info`가 없으면 `Not shared`가 표시된다. `audio.control`이 없으면 페이더와 버튼이 흐려지고 눌리지 않는다.
 - 명령 위젯(버튼, 스위치, 노브): `command.run`이 없으면 흐려지고 눌리지 않는다. 위젯 추가 메뉴에도 해당 PC의 명령이 나오지 않는다.
+- 카드 리더: `command.run`이 없으면 카드 등록 화면에 해당 PC의 명령이 나오지 않는다. 이미 등록한 카드는 그 PC가 권한을 거두면 인식해도 실행되지 않는다(PC가 `not_allowed`로 거절하고 덱 데몬 로그에 남는다).
 - 설정 → `Paired devices` → 대상 기기의 `Allows` 항목에서 현재 허용된 권한을 확인할 수 있다(연결 중일 때만). 변경은 PC에서만 가능하다.
 
 ### 웹 콘솔 인터페이스 참고
@@ -224,7 +225,8 @@ NixOS에서는 시스템 설정으로 권한을 고정할 수도 있다(`program
 | `media` | `media`(없으면 `null`) | 재생 정보. **이벤트 발생 시에만** 전체 전송: 곡 변경, 재생/일시정지/정지, 시크, 플레이어 생성·종료. 재생 중 경과 시간 갱신용으로는 보내지 않음 |
 | `blob` | `id`, `mime`, `index`, `count`, `data` | 대용량 바이너리 청크(현재는 앨범 아트). 아래 "대용량 바이너리" 참고 |
 | `result` | `id`, `ok`, `error` | 덱이 요청한 액션 결과. 미허용 권한이면 `error`는 `not_allowed`. 덱은 그 액션을 받은 호스트의 응답만 매칭함(다른 호스트가 같은 ID로 보낸 응답은 무시) |
-| `sleep` | — | 덱 절전 진입 요청(`toss-connector sleep`). 덱은 `sleeping` 응답 후 슬립 진입 |
+| `sleep` | — | 덱 절전 진입 요청(`toss-connector sleep`). 덱은 `sleeping`으로 답한 뒤 화면과 터치를 끈다. 연결은 끊지 않는다 |
+| `wake` | — | 절전 중인 덱을 깨운다(`toss-connector wake`, 그리고 `toss-connector`가 실행된 뒤나 PC가 절전에서 돌아온 뒤 처음 덱에 붙을 때). 덱이 깨어 있으면 아무 일도 하지 않는다. 덱은 `standby`로 답한다 |
 | `vault` | `id`, `op`, `service`, `args` | 덱 금고 요청(4.15절). `op`는 `put`(서비스 키 저장), `forget`(삭제), `begin`(공개 값 받기), `token`(토큰 빌리기). 덱은 `vault_reply`로 답한다 |
 | `ping` | — | 연결 유지(keep-alive) |
 
@@ -232,8 +234,9 @@ NixOS에서는 시스템 설정으로 권한을 고정할 수도 있다(`program
 
 | 메시지 | 필드 | 의미 |
 |---|---|---|
-| `hello` | `proto`, `name`, `status`, `addrs`, `wake` | `hello` 응답. 덱 이름, 수락 결과(4.4절), 덱 접속 가능 IP 목록, 절전 웨이크업용 주소(덱 Wi-Fi MAC). 거절 대상(`status`가 `denied`)에는 IP와 웨이크업 주소를 비워 보냄 |
-| `sleeping` | `ok`, `reason` | `sleep` 응답. `ok`면 곧 슬립 진입. 실패 시 사유: `no_wifi`(Wi-Fi 미연결로 깨울 수단 없음), `unavailable` |
+| `hello` | `proto`, `name`, `status`, `addrs` | `hello` 응답. 덱 이름, 수락 결과(4.4절), 덱 접속 가능 IP 목록. 거절 대상(`status`가 `denied`)에는 IP를 비워 보냄. 예전 덱이 보내던 `wake`(Wi-Fi MAC) 필드는 없어졌고, 들어와도 무시한다 |
+| `sleeping` | `ok`, `reason` | `sleep` 응답. `ok`면 곧 절전에 들어간다. 실패 시 사유는 `unavailable`(덱에 절전을 처리할 도우미가 없음) |
+| `standby` | `asleep` | 덱의 절전 상태. 연결 직후, 상태가 바뀔 때, `wake`를 받았을 때 보낸다. 절전에 들어가면 덱은 비운 `watch`도 함께 보내 호스트가 측정을 멈추게 하고, 깨어나면 원래 `watch`를 다시 보낸다 |
 | `paired` | — | 페어링 완료 |
 | `denied` | `reason` | 연결 거절. 직후 소켓 종료 |
 | `action` | `id`, `name`, `args` | 액션 실행 요청. `id`는 `result`와 상관관계 매칭용 시퀀스 |
@@ -303,6 +306,7 @@ NixOS에서는 시스템 설정으로 권한을 고정할 수도 있다(`program
 - 실행은 사용자 셸을 사용한다(Unix `sh -c`, Windows `cmd /C`). 홈 디렉터리에서 `toss-connector`와 동일한 환경 변수로 실행하며 stdout/stderr는 버린다.
 - 이름 수정 또는 삭제 시: ID가 불변이므로 이름만 바꾼 명령은 기존 위젯에서 계속 동작하고, 삭제한 명령을 가리키던 위젯은 흐려지며 비활성화된다.
 - 덱 측 설정: 편집 모드에서 랙 빈 슬롯 `+` → `Command` → 위젯 종류(`Run`, `Switch`, `Stepped knob`, `Linear knob`) → PC·명령·라벨·색상 선택([03-userland-guide.md](03-userland-guide.md) 3.16절 "레이아웃 편집"). 목록에는 해당 위젯 종류와 호환되는 명령만 노출된다. PC 미연결 상태거나 권한·명령이 내려오지 않으면 위젯이 흐려진다.
+- 덱의 카드: 덱의 카드 리더(마그네틱 카드, NFC)에 등록한 카드도 `run` 명령을 실행한다. 카드를 등록할 때 PC와 `run` 종류 명령을 하나 고르고, 그 카드를 인식하면 덱이 명령 버튼과 같은 `command.run` 액션(`{"id": "<명령 ID>"}`)을 그 PC에 보낸다. 그래서 PC 쪽에는 명령 버튼을 누른 것과 구별되지 않으며, 같은 권한(`command.run`)과 같은 검증을 거친다. 덱–PC 프로토콜에 바뀐 것은 없다. 등록 화면에는 `command.run`을 허용한 연결된 PC의 `run` 명령만 나온다([03-userland-guide.md](03-userland-guide.md) 3.16절 "카드 리더").
 
 **단발 실행 (`run`)**: `command.run` 액션으로 호출한다. **프로세스를 띄우기만 하고 종료를 기다리지 않는다**(앱 실행 용도가 많기 때문). `result`는 "스폰 성공 여부"만 반환한다. 덱 명령 버튼은 인디케이터가 없으며(무상태 버튼) 결과를 화면에 따로 띄우지 않고 실패 사유는 덱 데몬 로그에 남긴다. 실행한 명령 이름은 호스트 로그에 출력된다(`명령 실행: …`).
 
@@ -342,6 +346,12 @@ toss-connector allow command.run                     # 덱에 실행 권한 부�
 ```
 
 (위 커맨드들은 예시이며, 실기기 검증에서는 파일 읽기/쓰기 커맨드를 사용했다.)
+
+카드로 Spotify 곡을 재생하려면 그 곡을 여는 `run` 명령을 등록하고 덱에서 카드를 그 명령에 연결한다. 아래도 예시이며 기기에서 시험한 명령은 아니다(리눅스 PC에 `playerctl`과 Spotify 데스크톱 앱이 필요하다).
+
+```bash
+toss-connector command add "My song" -- playerctl -p spotify open spotify:track:<트랙 ID>
+```
 
 **Discord 동작 (`discord`)**: 셸 커맨드 대신 이 PC의 Discord 앱 기능을 실행하는 명령이다. 덱 쪽은 다른 명령과 같다(같은 위젯, 같은 `command.set`과 `command_value`). 그래서 덱–PC 프로토콜에는 바뀐 것이 없다.
 
@@ -499,7 +509,7 @@ toss-connector command add-discord 'Discord Headset' deaf   # Discord 헤드셋 
 [{ "key": "87a6c85e…", "name": "my-pc", "os": "linux" }]
 ```
 
-**호스트의 `key`** — 16진수로 인코딩된 32바이트 키 2줄 형식이어야 한다. 형식이 어긋나거나 읽을 수 없으면 원인을 출력하고 종료한다(새 키로 덮어쓰지 않음). 키가 필요한 동작(인자 없이 실행, `pair`, `sleep`, 웹 콘솔의 페어링·절전)을 처음 수행할 때 생성된다. `key`와 `console-token`은 다른 사용자 읽기 권한이 열려 있으면 실행 시마다 소유자 전용(0600)으로 보정한다.
+**호스트의 `key`** — 16진수로 인코딩된 32바이트 키 2줄 형식이어야 한다. 형식이 어긋나거나 읽을 수 없으면 원인을 출력하고 종료한다(새 키로 덮어쓰지 않음). 키가 필요한 동작(인자 없이 실행, `pair`, `sleep`, `wake`, 웹 콘솔의 페어링·절전·깨우기)을 처음 수행할 때 생성된다. `key`와 `console-token`은 다른 사용자 읽기 권한이 열려 있으면 실행 시마다 소유자 전용(0600)으로 보정한다.
 
 **호스트의 `commands.json`** — 등록된 명령 정의(ID, 이름, 종류, 실행 커맨드들, 범위, 상태 조회 커맨드와 주기). 덱별이 아니라 호스트 단위 설정이다. `kind`가 생략된 항목은 `run`으로 간주한다. 수동 편집이 가능한 파일이므로 읽을 때마다 항목별로 검증한다: 잘못된 항목(역전된 범위, 미지원 종류, 허용 범위 초과 주기, ID 누락 또는 영숫자·`-`·`_` 1~64자 규칙 위반)은 무시하고 로그에 1회 경고만 남긴다. 파일에서 자동 삭제하지는 않는다.
 
@@ -513,7 +523,13 @@ toss-connector command add-discord 'Discord Headset' deaf   # Discord 헤드셋 
 
 **호스트의 `/etc/toss-connector/managed.json`** — 설정 디렉터리 외부에 두는 시스템 관리형 권한·명령 설정(읽기 전용, NixOS 모듈이 생성). 없으면 관리형 설정이 비활성 상태로 동작한다. 환경 변수 `TOSS_CONNECTOR_MANAGED`로 경로를 지정할 수 있다(빈 문자열이면 무시).
 
-**호스트의 `decks.json`** — 덱 키, 이름, 알려진 IP 목록, 웨이크업 주소(`wake`: 덱 Wi-Fi MAC), 사용자 지정 권한 맵. IP 목록은 마지막 연결 성공 주소가 맨 앞에 오며 최대 8개까지 보관한다. 덱이 보낸 목록 중 유효한 IP 주소만 수락한다(호스트명이나 포트가 포함된 문자열은 폐기). 덱 이름은 64자로 자르고, 웨이크업 주소는 MAC 형식일 때만 수락한다.
+**호스트의 `settings.json`** — 이 PC의 동작 설정. 지금은 실행할 때 덱을 깨울지(`wake_on_start`, 기본 `true`) 하나뿐이다. 파일이나 항목이 없으면 기본값을 쓴다. `toss-connector wake-on-start`와 웹 콘솔의 "실행할 때 덱 깨우기"가 고친다(4.10절 "참고 사항").
+
+```json
+{ "wake_on_start": true }
+```
+
+**호스트의 `decks.json`** — 덱 키, 이름, 알려진 IP 목록, 사용자 지정 권한 맵. IP 목록은 마지막 연결 성공 주소가 맨 앞에 오며 최대 8개까지 보관한다. 덱이 보낸 목록 중 유효한 IP 주소만 수락한다(호스트명이나 포트가 포함된 문자열은 폐기). 덱 이름은 64자로 자른다. 예전 버전이 저장한 웨이크업 주소(`wake`: 덱 Wi-Fi MAC) 필드가 남아 있어도 파일은 그대로 읽히며, 이 필드는 무시한다(다음에 파일을 다시 쓸 때 빠진다).
 
 ```json
 [{
@@ -525,8 +541,8 @@ toss-connector command add-discord 'Discord Headset' deaf   # Discord 헤드셋 
 ```
 
 - `perms`에 없는 권한은 기본값을 따른다. 사용자가 바꾼 항목이 없으면 `perms` 키 자체를 기록하지 않는다.
-- 호스트의 `decks.json`, `commands.json`, `console.json`은 실행 중인 `toss-connector`, 다른 터미널 CLI(`allow`, `deny`, `command add` 등), 웹 콘솔이 동시에 접근할 수 있다. 수정 시에는 옆의 락 파일(`decks.json.lock` 등)에 파일 락을 걸고, 최신 내용을 다시 읽어 해당 항목만 수정한 뒤, 임시 파일(`<이름>.<PID>-<seq>.new`)에 쓰고 rename으로 교체한다(불완전한 파일이 남지 않고 동시 수정 시 경쟁 유실도 없음). 새로 쓰는 파일은 0600 권한으로 생성한다.
-- **파싱할 수 없는 파일(수동 편집 중 깨진 JSON 등)은 덮어쓰지 않는다.** 해당 파일을 수정하는 동작(페어링, `forget`, `allow`, `command add`, `console allow` 등)은 사유를 출력하고 실패하며 로그에도 1회 남긴다. 복구되거나 삭제되기 전까지: `decks.json`이 깨졌으면 페어링된 덱이 없는 것으로 취급해 모든 권한을 차단한다(연결 중인 세션은 끊지 않고 권한만 모두 비활성화하며, 복구되면 정상 동작). `commands.json`이 깨졌으면 사용자 등록 명령이 없는 것으로 취급한다. `console.json`이 깨졌으면 기본값(포트 7880, 허용 Origin 없음)으로 동작한다. 빈 파일은 없는 파일과 동일하게 취급한다.
+- 호스트의 `decks.json`, `commands.json`, `console.json`, `settings.json`은 실행 중인 `toss-connector`, 다른 터미널 CLI(`allow`, `deny`, `command add` 등), 웹 콘솔이 동시에 접근할 수 있다. 수정 시에는 옆의 락 파일(`decks.json.lock` 등)에 파일 락을 걸고, 최신 내용을 다시 읽어 해당 항목만 수정한 뒤, 임시 파일(`<이름>.<PID>-<seq>.new`)에 쓰고 rename으로 교체한다(불완전한 파일이 남지 않고 동시 수정 시 경쟁 유실도 없음). 새로 쓰는 파일은 0600 권한으로 생성한다.
+- **파싱할 수 없는 파일(수동 편집 중 깨진 JSON 등)은 덮어쓰지 않는다.** 해당 파일을 수정하는 동작(페어링, `forget`, `allow`, `command add`, `console allow` 등)은 사유를 출력하고 실패하며 로그에도 1회 남긴다. 복구되거나 삭제되기 전까지: `decks.json`이 깨졌으면 페어링된 덱이 없는 것으로 취급해 모든 권한을 차단한다(연결 중인 세션은 끊지 않고 권한만 모두 비활성화하며, 복구되면 정상 동작). `commands.json`이 깨졌으면 사용자 등록 명령이 없는 것으로 취급한다. `console.json`이 깨졌으면 기본값(포트 7880, 허용 Origin 없음)으로 동작한다. `settings.json`이 깨졌으면 기본 설정(실행할 때 덱 깨우기 켬)으로 동작한다. 빈 파일은 없는 파일과 동일하게 취급한다.
 - 실행 중인 `toss-connector`는 파일 변경 여부를 mtime, 크기, inode 세 가지로 감시한다(같은 초 안에 두 번 수정돼도 놓치지 않음).
 
 ## 4.10 호스트 커넥터 `toss-connector`
@@ -547,8 +563,9 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `toss-connector forget <키 접두사>` | 페어링 삭제 |
 | `toss-connector trust [덱]` | 덱별 허용 권한 조회 |
 | `toss-connector allow [덱] <권한>…` / `deny [덱] <권한>…` | 권한 허용 또는 거부. 실행 중인 `toss-connector`에 곧 반영 |
-| `toss-connector sleep [덱]` | 덱을 절전 모드로 전환. 덱이 Wi-Fi에 연결된 상태에서만 동작 |
-| `toss-connector wake [덱]` | 절전 중인 덱 웨이크업: 덱 Wi-Fi MAC을 담은 매직 패킷을 네트워크로 송신하고, 덱이 다시 접속을 받는지 최대 20초 확인 |
+| `toss-connector sleep [덱]` | 덱에 직접 접속해 절전 모드로 전환(화면과 터치를 끈다). 덱의 전원 버튼이나 `toss-connector wake`로 깨운다 |
+| `toss-connector wake [덱]` | 덱에 직접 접속해 절전 중인 덱을 깨우고, 덱이 깨어났다고 답하는지 확인(최대 4초) |
+| `toss-connector wake-on-start [on\|off]` | 실행할 때 덱 깨우기 설정 조회·변경(`settings.json`의 `wake_on_start`, 기본 켬). 실행 중인 `toss-connector`에는 다음에 덱에 붙을 때부터 반영된다 |
 | `toss-connector command list` / `add <이름> -- <명령…>` / `remove <id 또는 이름>` / `run <id 또는 이름>` | 덱의 명령 버튼이 실행할 수 있는 명령 등록·삭제. `run`은 PC에서 바로 테스트 실행 |
 | `toss-connector command add-switch <이름> --on <명령> --off <명령> [--state <명령>] [--every <초>]` | 스위치 등록 |
 | `toss-connector command add-stepped <이름> --step <단계[=명령]>… [--set <명령>] [--state <명령>] [--every <초>]` | 단계 등록(2~12개). 단계별 커맨드를 지정하거나, 이름만 적고 `--set`의 `{}` 자리에 단계 이름이 들어가게 함 |
@@ -574,10 +591,11 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `toss-connector spotify forget` | 덱 금고에서 Spotify 키와 토큰 삭제 |
 | `--config <디렉터리>` | 키와 설정 파일을 저장할 경로 |
 | `--no-console` | 웹 콘솔 비활성화 (인자 없이 실행할 때만 사용) |
+| `--no-wake` | 실행할 때 덱을 깨우지 않음. `wake-on-start` 설정보다 우선한다 (인자 없이 실행할 때만 사용) |
 
-- 명령어가 받지 않는 인자가 있으면 실행하지 않고 사용법을 출력한다: 잉여 인자(`pair 10.0.0.7`처럼 — 주소는 `--deck` 뒤에 적는다), `pair`가 아닌 명령어의 `--deck`, 명령어와 함께 쓴 `--no-console`, `command add`가 아닌 곳의 `--` 뒤 커맨드.
+- 명령어가 받지 않는 인자가 있으면 실행하지 않고 사용법을 출력한다: 잉여 인자(`pair 10.0.0.7`처럼 — 주소는 `--deck` 뒤에 적는다), `pair`가 아닌 명령어의 `--deck`, 명령어와 함께 쓴 `--no-console`이나 `--no-wake`, `command add`가 아닌 곳의 `--` 뒤 커맨드.
 - 종료 코드: 성공 0, 실패 1, 사용법 오류 2, 같은 설정 디렉터리로 이미 실행 중이면 3.
-- 키(`key`)는 키가 필요한 명령어(인자 없이 실행, `pair`, `sleep`)만 읽고 생성한다. `list`, `trust`, `command …` 같은 명령어는 키를 생성하지 않는다.
+- 키(`key`)는 키가 필요한 명령어(인자 없이 실행, `pair`, `sleep`, `wake`)만 읽고 생성한다. `list`, `trust`, `command …` 같은 명령어는 키를 생성하지 않는다.
 
 | 파일 | 내용 |
 |---|---|
@@ -586,9 +604,9 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `src/session.rs` | 덱 1대와 연결된 동안의 동작(`session`): 권한(`Policy`), 덱이 요청한 액션 처리, 상태 피드 4종(`MediaFeed`, `CommandFeed`, `MeterFeed`, `AudioFeed`) |
 | `src/link.rs` | 주소 하나에 접속해 hello 교환까지 수행(`attach`), 접속을 시도할 주소와 저장할 주소, 연결 유지 ping |
 | `src/pairing.rs` | 페어링 흐름. CLI `pair`와 웹 콘솔이 공용 |
-| `src/standby.rs` | 덱 절전 전환과 웨이크업 |
-| `src/cli.rs` | CLI에서 한 번 실행하고 끝나는 동작들(`pair`, `list`, `trust`, `allow`, `command …`, `managed`, `sleep`, `wake`) |
-| `src/store.rs` | 설정 디렉터리: 키와 `decks.json` |
+| `src/standby.rs` | 덱 절전 전환과 깨우기(`sleep_deck`, `wake_deck`), 데몬이 덱을 깨울 때의 판단(`Starts`: 실행 직후와 PC가 절전에서 돌아온 뒤 처음 붙을 때) |
+| `src/cli.rs` | CLI에서 한 번 실행하고 끝나는 동작들(`pair`, `list`, `trust`, `allow`, `command …`, `managed`, `sleep`, `wake`, `wake-on-start`) |
+| `src/store.rs` | 설정 디렉터리: 키, `decks.json`, `settings.json` |
 | `src/jsonfile.rs` | 설정 디렉터리의 JSON 파일 읽기·수정 방식: 파일 락, rename 교체, 파싱할 수 없는 파일 덮어쓰지 않기, 변경 감지 |
 | `src/trust.rs` | 권한 테이블과 검증 |
 | `src/commands.rs` | 등록된 명령(`commands.json`)과 그 검증, 실행, 값 설정, 상태를 감시하는 스레드(`Watcher`) |
@@ -643,6 +661,7 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `programs.toss-connector.autostart` | `true` | 로그인 시 자동 실행. 끄면 설치만 함 |
 | `programs.toss-connector.target` | `"graphical-session.target"` | 함께 시작할 사용자 타깃. 해당 타깃을 활성화하지 않는 창 관리자를 쓰면 `"default.target"` |
 | `programs.toss-connector.console.enable` | `true` | 웹 콘솔 활성화. 끄면 `--no-console` |
+| `programs.toss-connector.wakeDeck` | `true` | 실행할 때(그리고 PC가 절전에서 돌아왔을 때) 절전 중인 덱을 깨운다. 끄면 `--no-wake`로 실행되며, 사용자의 `wake-on-start` 설정보다 우선한다 |
 | `programs.toss-connector.path` | `[ ]` | 등록된 명령이 사용할 프로그램을 서비스 PATH 앞에 추가 |
 | `programs.toss-connector.config` | `null` | 덱에 허용할 권한과 등록할 명령을 여기서 지정(아래 "NixOS에서 권한·명령 고정") |
 | `programs.toss-connector.extraArgs` | `[ ]` | `toss-connector`에 추가로 전달할 인자. 원문 그대로 전달된다(`%`나 `$`를 systemd가 확장하지 않게 기록됨) |
@@ -702,7 +721,7 @@ programs.toss-connector = {
 
 ### 웹 콘솔
 
-CLI 기능을 브라우저에서 제공한다: 덱별 권한 토글, 명령 등록·수정·삭제 및 테스트 실행, 페어링(코드 확인), 절전·웨이크업, 외부 연동(Discord 키 저장·연결·확인·삭제. 4.15절). 실행 중인 `toss-connector` 프로세스 내부에서 서빙되므로 별도 프로세스가 필요 없다.
+CLI 기능을 브라우저에서 제공한다: 덱별 권한 토글, 명령 등록·수정·삭제 및 테스트 실행, 페어링(코드 확인), 절전·웨이크업, 실행할 때 덱 깨우기 설정, 외부 연동(Discord 키 저장·연결·확인·삭제. 4.15절). 실행 중인 `toss-connector` 프로세스 내부에서 서빙되므로 별도 프로세스가 필요 없다.
 
 ```bash
 toss-connector                 # 실행해 두면 콘솔도 함께 기동 (http://127.0.0.1:7880/)
@@ -736,9 +755,10 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 
 | API | 동작 |
 |---|---|
-| `GET /api/state` | 전체 상태 스냅샷: 호스트 정보, 권한 테이블, 덱 목록(연결 상태, 권한), 명령 목록, 페어링 진행 상태, 허용 Origin 목록, Discord 동작 목록(`discord_actions`)과 상주 연결 상태(`discord_live`) |
+| `GET /api/state` | 전체 상태 스냅샷: 호스트 정보, 이 PC의 동작 설정(`settings`), 권한 테이블, 덱 목록(연결 상태, 권한), 명령 목록, 페어링 진행 상태, 허용 Origin 목록, Discord 동작 목록(`discord_actions`)과 상주 연결 상태(`discord_live`) |
 | `POST /api/decks/<키>/perms` | `{"id": "command.run", "on": true}`. `on`이 `null`이면 기본값으로 복원 |
-| `POST /api/decks/<키>/forget`, `sleep`, `wake` | 페어링 삭제, 절전 진입, 웨이크업(최대 20초 대기) |
+| `POST /api/decks/<키>/forget`, `sleep`, `wake` | 페어링 삭제, 절전 진입, 깨우기(덱이 깨어났다고 답할 때까지 최대 4초 대기) |
+| `POST /api/settings` | `{"wake_on_start": false}`. 이 PC의 동작 설정 변경(실행할 때 덱 깨우기. `settings.json`에 저장) |
 | `POST /api/commands`, `PUT`·`DELETE /api/commands/<id>` | 명령 등록, 수정(ID 유지), 삭제 |
 | `POST /api/commands/<id>/run`, `set`, `GET …/state` | PC에서 즉시 실행, 값 설정 테스트, 현재 상태 조회 |
 | `POST /api/pair`, `/api/pair/confirm`, `/api/pair/cancel` | 페어링 시작(`{"addr": …}`), 검증 코드 확인, 취소. 진행 상태는 `/api/state`의 `pairing`으로 확인 |
@@ -753,11 +773,13 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 
 ### 참고 사항
 
-- **절전과 웨이크업.** 덱 재우기는 덱 설정 UI와 PC(`toss-connector sleep`) 양쪽에서 가능하지만, 깨우기는 PC(`toss-connector wake`)에서만 가능하다.
-  - 웨이크업 대상 주소(덱 Wi-Fi MAC)는 덱이 `hello`에 실어 보내며 호스트가 `decks.json`의 `wake`에 저장한다. 따라서 덱이 Wi-Fi에 연결된 채 깨어 있는 동안 최소 1회는 접속한 적이 있어야 한다.
-  - 매직 패킷은 `255.255.255.255`, 덱 IP의 서브넷 브로드캐스트 주소(마지막 옥텟 255, /24 가정), 덱 IP 자체 세 곳으로 송신한다. **PC와 덱이 같은 네트워크(서브넷)에 있어야 한다.**
-  - **덱은 Wi-Fi로 수신한 매직 패킷으로만 깨어난다.** 이더넷으로는 깨어나지 않는다(검증 완료). USB만 연결돼 있고 Wi-Fi가 없으면 깨울 수 없다.
-  - `toss-connector sleep`은 별도 일회성 연결을 열어 요청한다. 상주 `toss-connector`가 그 덱에 연결 중이었다면 그 연결은 끊기는데, 덱이 슬립에 들어가면 어차피 끊긴다. 덱이 깨어나면 상주 프로세스가 자동으로 재연결한다.
+- **절전과 웨이크업.** 덱의 절전은 화면과 터치만 끄는 상태다. 덱의 데몬과 네트워크는 깨어 있으므로 절전 중에도 호스트 연결이 유지되고, 덱은 `standby`로 상태를 알린다. 경로(USB, 이더넷, Wi-Fi)에 제한이 없다.
+  - 재우기: 덱 설정 UI의 `Sleep`, 덱의 전원 버튼, PC의 `toss-connector sleep`(또는 웹 콘솔). 깨우기: 덱의 전원 버튼, PC의 `toss-connector wake`(또는 웹 콘솔).
+  - 절전 중에는 덱이 비운 `watch`를 보내므로 호스트는 리소스와 음량 레벨 측정을 멈춘다. 깨어나면 덱이 원래 `watch`를 다시 보낸다.
+  - **자동 절전**(덱): 페어링된 호스트가 하나 이상 있는데 연결된 호스트가 없는 상태가 30초 이어지면 덱이 스스로 절전에 들어간다. 이 30초는 덱 데몬이 시작한 때부터도 세며, 호스트가 연결돼 있거나 덱 화면을 만지면 처음부터 다시 센다. 덱 설정의 `Sleep when no PC is connected`로 끌 수 있다([03-userland-guide.md](03-userland-guide.md) 3.16절 "화면 밝기, 절전, 전원 끄기").
+  - **실행할 때 덱 깨우기**(호스트): 상주 `toss-connector`는 프로세스가 시작된 뒤 처음 덱에 붙을 때, 그리고 PC가 절전에서 돌아온 뒤 처음 붙을 때 `wake`를 보낸다. PC의 절전 복귀는 리눅스에서만 알아낸다(`CLOCK_BOOTTIME`과 `CLOCK_MONOTONIC`의 차이가 늘었는지로 판단). 그 밖의 재접속(경로 전환, 덱 재부팅 등)에서는 보내지 않는다. 사용자가 직접 재워 둔 덱을 경로가 바뀔 때마다 깨우지 않기 위해서다. `settings.json`의 `wake_on_start`(`toss-connector wake-on-start on|off`, 웹 콘솔의 "실행할 때 덱 깨우기")로 끄고, `--no-wake`(NixOS 모듈의 `wakeDeck = false`)는 이 설정보다 우선한다.
+  - 둘을 합친 결과: PC를 끄면 연결이 끊기고, 연결된 다른 PC가 없으면 30초 뒤 덱이 절전에 들어간다. 그리고 PC를 켜서 `toss-connector`가 실행되면 덱이 깨어난다.
+  - `toss-connector sleep`과 `wake`는 별도 일회성 연결을 열어 요청한다. 상주 `toss-connector`가 그 덱에 연결 중이었다면 그 연결은 이 연결로 교체되고, 상주 프로세스는 곧 다시 붙는다(이때는 실행 직후가 아니므로 덱을 깨우지 않는다).
 - 미디어 플레이어는 MPRIS D-Bus 인터페이스를 지원하는 프로그램이면 모두 연동된다. 여러 플레이어가 떠 있으면 재생 중인 플레이어를 우선하며, 없으면 직전에 보던 플레이어를 유지한다. D-Bus 쿼리마다 0.8초 타임아웃을 적용해 응답 없는(행 걸린) 플레이어가 있어도 재생 정보와 덱이 요청한 액션이 그만큼 지연될 뿐 덱과의 세션은 끊기지 않는다(ping은 별도 스레드가 송신).
 - 로그(`journalctl --user -u toss-connector`)에는 동일 주소에 대한 동일 사유를 1회만 출력한다: 미페어링 덱, 연결 거절, 세션 수립 실패(프로토콜 버전 불일치 시 양측 버전 포함). 해당 주소에 정상 연결됐다가 다시 문제가 발생하면 1회 재기록한다. 페어링된 덱이 없으면 접속 시도 자체를 하지 않는다.
 - 상태 조회 커맨드(`--state`)는 3초 안에 종료돼야 한다. 타임아웃을 넘기면 해당 프로세스와 자식 프로세스 그룹 전체를 강제 종료하고 값을 알 수 없음(`null`)으로 처리한다. 프로세스 종료 후 백그라운드 자식이 stdout 파이프를 잡고 있어도 파이프 읽기 타임아웃 후 읽힌 출력만 쓰고 정리한다. 값 설정 커맨드(`--set`, `--on`, `--off`, 단계 커맨드)가 5초를 넘기면 대기를 중단하고 그대로 둔다(앱 실행용 커맨드일 수 있기 때문).
@@ -799,7 +821,7 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 - **덱이 표시 중인 메트릭을 호스트에 구독 요청한다(`watch`).** 데몬이 레이아웃 내 리소스 미터 위젯들이 고른 항목을 호스트별로 집계해(`Layout::watched`), 호스트 연결 시와 레이아웃 변경 시 전송한다. 덱 자체 리소스 위젯 항목은 데몬이 직접 측정한다. 음량 믹서가 가리키는 호스트(`Layout::audio_hosts`)에는 같은 메시지의 `audio`를 참으로 보내 레벨을 구독한다.
 - **스위치와 노브는 사용자 조작 결과를 낙관적으로 선표시한다.** 값을 설정한 뒤 1.5초 동안은 사용자가 선택한 값을 보여 주다가 이후 다시 호스트가 보고한 값으로 복귀한다. 그사이에 호스트가 새 값을 알려 오면 그대로 이어받고, 변화가 없으면(커맨드 실행 실패 등) 기존 값으로 돌아간다. 연속 노브는 드래그 중 0.09초 스로틀링으로 전송하고, 손을 뗄 때 최종값을 한 번 더 전송한다. **위젯은 `host.caps`를 확인해 미허용 액션을 호출하는 컨트롤을 비활성화한다.**
 - **위젯마다 대상 호스트를 지정한다.** 위젯 설정 `host`에 호스트 ID가 지정돼 있으면 해당 호스트만 추적·제어한다(미연결 시 오프라인으로 표시). 비어 있으면 연결된 첫 호스트를 따른다. 추가 시 선택한다([03-userland-guide.md](03-userland-guide.md) 3.16절 "레이아웃 편집").
-- 관련 코드(`src/app/tossd/src/hosts/`): `session.rs`(단일 세션 — 헬로, 수락 판정, 메시지 수신), `pairing.rs`(페어링 모드·후보·상호 확인), `blob.rs`(청크 기반 앨범 아트 조립), `store.rs`(`hosts.json`과 `key`), `vault.rs`(덱 금고. 4.15절), `mod.rs`(호스트 상태 `Hosts`, UI 전달 모델, 액션 라우팅). 변경 사항은 `Events`(`hosts`, `values`, `meters`, `audio`, `audio_levels`, `result`, `sleep`, `vault`)로 데몬 코어에 전달하며 `src/app/tossd/src/state.rs`의 `Shared`가 받아 UI로 푸시한다.
+- 관련 코드(`src/app/tossd/src/hosts/`): `session.rs`(단일 세션 — 헬로, 수락 판정, 메시지 수신), `pairing.rs`(페어링 모드·후보·상호 확인), `blob.rs`(청크 기반 앨범 아트 조립), `store.rs`(`hosts.json`과 `key`), `vault.rs`(덱 금고. 4.15절), `mod.rs`(호스트 상태 `Hosts`, UI 전달 모델, 액션 라우팅). 변경 사항은 `Events`(`hosts`, `values`, `meters`, `audio`, `audio_levels`, `result`, `sleep`, `wake`, `vault`)로 데몬 코어에 전달하며 `src/app/tossd/src/state.rs`의 `Shared`가 받아 UI로 푸시한다.
 - 덱 측 로그는 `/var/log/tossd.log`의 `host:` 접두사 라인이다(페어링, 연결, 종료, 거절, 권한 변경, 액션 실패). 재생 정보 같은 상태 페이로드는 남기지 않는다.
 
 ## 4.12 확장 가이드
@@ -865,17 +887,17 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 |---|---|---|
 | 연결 경로 | USB, 이더넷, Wi-Fi. 단절 시 다른 IP로 순회 재접속(수 초 소요) | 다중 경로 동시 연결 유지 및 즉시 페일오버. LAN 내 덱 자동 탐색 |
 | 보안 | 공개키 상호 인증, 전 구간 암호화, 페어링 피어만 수락. PC가 덱별로 허용 권한 제어 | — |
-| PC 설정 UI | 브라우저 기반 웹 콘솔(권한, 명령, 페어링, 절전). `toss-connector`가 로컬 전용으로 서빙하며 외부 페이지는 Origin 허용 목록으로 제한 | 실제 HTTPS 호스팅 페이지 연동 검증(브라우저별 동작 차이 가능, 아래 "미검증 항목" 참고), 덱 IP 자동 탐색. 콘솔 토큰 전달 개선: 현재 `toss-connector console`이 토큰 포함 URL을 `xdg-open` 인자로 넘기므로 그동안 같은 PC의 다른 사용자가 프로세스 목록에서 볼 수 있음(일회용 코드 교환 방식 검토). 콘솔에서 설정한 명령 값을 연결된 덱에 즉시 푸시(`--state`가 없는 명령은 콘솔/CLI로 값을 바꿔도 덱에 전달 안 됨) |
+| PC 설정 UI | 브라우저 기반 웹 콘솔(권한, 명령, 페어링, 절전과 깨우기, 실행할 때 덱 깨우기). `toss-connector`가 로컬 전용으로 서빙하며 외부 페이지는 Origin 허용 목록으로 제한 | 실제 HTTPS 호스팅 페이지 연동 검증(브라우저별 동작 차이 가능, 아래 "미검증 항목" 참고), 덱 IP 자동 탐색. 콘솔 토큰 전달 개선: 현재 `toss-connector console`이 토큰 포함 URL을 `xdg-open` 인자로 넘기므로 그동안 같은 PC의 다른 사용자가 프로세스 목록에서 볼 수 있음(일회용 코드 교환 방식 검토). 콘솔에서 설정한 명령 값을 연결된 덱에 즉시 푸시(`--state`가 없는 명령은 콘솔/CLI로 값을 바꿔도 덱에 전달 안 됨) |
 | 다중 호스트 | 덱은 여러 호스트와 페어링·동시 연결 가능. 위젯별로 대상 호스트 지정(추가 시 선택, 미지정 시 연결된 첫 호스트) | 위젯 추가 후 대상 호스트 변경 UI. 실제 다중 호스트 동시 접속 실기기 테스트 |
 | 다중 덱 | 호스트는 여러 덱과 페어링 가능하나 한 번에 1대만 연결 | 다중 덱 동시 연결 |
 | 지원 OS | 리눅스(MPRIS, PulseAudio), Windows(GSMTC, Core Audio) | macOS. Windows 자동 실행과 트레이, 앱별 출력 장치 변경, 온도 측정 |
-| 제공 기능 | 리소스 모니터링(CPU, 메모리, GPU, 디스크, 네트워크, 온도). 재생 정보·앨범 아트 표시, 재생/일시정지, 트랙 이동, ±5초 시크, 반복, 셔플. PC 등록 명령 실행, 스위치, 단계 노브, 연속 노브(상태는 PC가 보고). 덱의 웹페이지 버튼으로 PC 브라우저에서 주소 열기. 음량 믹서(앱별·출력 장치 음량, 음소거, 레벨 미터, 앱의 출력 장치와 기본 출력 장치 변경. PulseAudio/pipewire-pulse) | 키 입력 같은 내장 액션(현재는 셸 커맨드 등록으로 대체), 진행 바 터치 시크, 음량 믹서의 앱 아이콘과 마이크(입력) 쪽 등 |
+| 제공 기능 | 리소스 모니터링(CPU, 메모리, GPU, 디스크, 네트워크, 온도). 재생 정보·앨범 아트 표시, 재생/일시정지, 트랙 이동, ±5초 시크, 반복, 셔플. PC 등록 명령 실행, 스위치, 단계 노브, 연속 노브(상태는 PC가 보고). 덱의 카드 리더에 등록한 카드로 PC 등록 명령 실행(마그네틱 카드, NFC의 FeliCa·ISO14443-A). 덱의 웹페이지 버튼으로 PC 브라우저에서 주소 열기. 음량 믹서(앱별·출력 장치 음량, 음소거, 레벨 미터, 앱의 출력 장치와 기본 출력 장치 변경. PulseAudio/pipewire-pulse) | 키 입력 같은 내장 액션(현재는 셸 커맨드 등록으로 대체), 진행 바 터치 시크, 음량 믹서의 앱 아이콘과 마이크(입력) 쪽 등 |
 | 스위치·노브 상태 | 호스트가 등록된 모든 상태 조회 커맨드를 주기마다 실행 | 덱 레이아웃에 실제 배치된 명령만 폴링(리소스의 `watch`와 같은 구독 방식). 상태 변경 이벤트를 기다리는 push형 상태 커맨드 |
 | 리소스 수집 | 리눅스 CPU·메모리·GPU(AMD, NVIDIA)·디스크·네트워크·온도·팬·배터리. 덱 구독 항목만 측정 | Intel GPU 사용률, 프로세스별 사용량, 인터페이스·디스크 개별 속도, Windows·macOS 지원 |
 | 권한·명령 관리 | 사용자가 웹 콘솔이나 CLI로 관리. NixOS 모듈 설정으로 고정 가능(`strict`) | 덱별로 다른 NixOS 고정 권한 지정(현재는 모든 덱 공통). 관리형 명령과 이름 충돌로 가려진 사용자 명령을 CLI에서 삭제하는 기능(현재는 `commands.json` 직접 수정 필요) |
 | 호스트 페어링 UI | 웹 콘솔에서 검증 코드 확인 후 수락, 또는 터미널 `y` 입력 | 페어링 요청 시 데스크톱 알림 |
 | 자동 실행 | NixOS 모듈(`programs.toss-connector.enable`)이 systemd 사용자 서비스로 등록해 로그인 시 자동 실행 | 타 리눅스 배포판(유닛 파일 수동 배치), Windows, macOS |
-| 절전 | 덱 설정 또는 `toss-connector sleep`으로 진입, `toss-connector wake`로 웨이크업(Wi-Fi 매직 패킷) | 이더넷 웨이크업(안 됨), 터치 웨이크업, 깊은 절전 ([01-findings.md](01-findings.md)). 웨이크업 대상이 해당 덱 키가 맞는지 검증(현재 `wake`는 알려진 덱 IP 중 아무나 접속을 받으면 깨어난 것으로 간주) |
+| 절전 | 화면과 터치만 끄고 호스트 연결은 유지. 덱 설정, 덱의 전원 버튼, `toss-connector sleep`으로 진입하고 전원 버튼이나 `toss-connector wake`로 깨운다. 연결된 PC가 없으면 30초 뒤 자동 절전, `toss-connector`가 실행될 때와 PC가 절전에서 돌아온 뒤 덱을 깨움 | 터치로 깨우기(절전 중에는 UI와 터치 칩이 꺼진다), 절전 중 소비 전력 측정, PC가 연결된 동안 화면을 만지지 않으면 화면만 끄기, Windows·macOS에서 PC의 절전 복귀 감지(지금은 리눅스만. 다른 OS에서는 프로세스가 시작될 때만 깨운다) |
 | 외부 연동 | 덱 금고에 Discord 앱 키를 보관하고, 덱이 토큰을 발급·갱신해 PC에 빌려줌(4.15절). Discord 마이크·헤드셋 음소거 명령(상태는 Discord 이벤트로 반영, 4.6절). Spotify 계정의 재생 정보와 제어를 덱이 직접 처리(로그인만 PC 브라우저, 4.15절) | 그 밖의 Discord 기능(입출력 음량, 음성 채널 등). 덱이 인터넷에 연결되지 않았을 때 PC를 거쳐 토큰 주소로 중계 |
 | 블루투스 | 미지원 | 추후 검토 |
 
@@ -905,7 +927,8 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 | 음량 믹서 | PipeWire(pipewire-pulse) PC: 출력 장치 9개와 소리를 내는 앱(AyuGram, Discord 등)이 덱의 음량 믹서에 나타나고, 실제 재생에 맞춰 레벨 미터가 움직임. 무음 시험 스트림(`pw-play`)으로 페이더 드래그 시 PC 음량이 100% → 47%, 음소거 버튼으로 음소거, 출력 장치 버튼으로 선택 창(9개 장치, 지금 장치 인디케이터) 확인. 앱 이름이 없는 PipeWire 스트림은 클라이언트 속성으로 이름을 찾음(`.AyuGram-wrapped` → `AyuGram`). **출력 장치 변경은 Easy Effects의 전체 출력 처리가 켜진 PC에서는 곧바로 Easy Effects Sink로 되돌아간다**(pactl로 직접 옮겨도 같다. 그런 PC에서는 앱의 출력 장치를 Easy Effects에서 정해야 한다). 기본 출력 장치 변경은 사용 중인 PC의 설정이라 시험하지 않았다 |
 | 명령 버튼 | PC에 명령 등록 후 허용 시 덱 추가 메뉴에 노출, 버튼 탭으로 PC에서 명령 실행(파일 생성). 권한 해제 시 흐려지며 미실행 |
 | 스위치·노브 | PC에 스위치, 단계(4개), 범위(0~100, 단위 5) 등록(파일 읽기/쓰기 커맨드). 덱 추가 메뉴에 위젯 종류별 호환 명령만 노출. 덱에서 스위치 탭, 단계 노브 탭·드래그, 연속 노브 드래그 시 PC 파일 값 변경 및 덱 표시 연동. PC 파일 직접 수정 시 2초 내에 덱 위젯에 반영. 권한 해제 시 셋 다 흐려지며 조작해도 PC 파일 변화 없음 |
-| 절전·웨이크업 | PC에서 `toss-connector sleep` → 덱 슬립(SSH 무응답) → `toss-connector wake` → 웨이크업. 덱 설정 `Sleep` → 슬립 → PC에서 웨이크업. 안전장치 RTC 알람(120초)보다 훨씬 빠른 15~17초 만에 깨어나 매직 패킷 동작 확인. 복귀 후 PC 자동 재연결 |
+| 카드로 명령 실행 | 2026-12-03 기기에서 확인: 덱에서 마그네틱 카드를 긁자 `command.run`을 허용한 PC의 `run` 명령 목록이 나오고, 하나를 골라 등록한 뒤 같은 카드를 다시 긁자 PC에서 그 명령이 실행됨(커넥터 로그 `명령 실행`). PC에서 명령을 지우자 덱의 카드 목록에 `command removed`로 표시됨. NFC: FeliCa와 ISO14443-A를 함께 지원하는 오락실 카드를 등록한 뒤 2~3초 대고 있자 PC 명령이 정확히 한 번 실행됨 |
+| 절전·깨우기 | 2026-12-03 기기에서 확인: `toss-connector sleep` → 덱이 화면과 터치를 끄고 연결은 유지 → `toss-connector wake` → UI 복귀. 전원 버튼 입력(이벤트 주입)으로 진입과 해제. PC의 커넥터를 멈추면 약 30초 뒤 자동 절전, 새 커넥터를 실행하면 붙자마자 `wake`를 보내 덱이 깨어남(로그 "덱을 깨웁니다", "덱 깨어남"). `--no-wake`면 잠든 채 유지 |
 | 웹 콘솔 | 브라우저로 열어 확인: 덱·권한·명령 목록 표시. 권한 토글 시 실행 중인 `toss-connector` 곧 반영("권한 변경됨"). 콘솔에서 명령 등록(잘못된 형식은 사유와 함께 거부) → 수정(ID 유지) → 삭제(확인 다이얼로그). 상태 조회가 현재 값 표시. 페어링: 미연결 주소는 사유 안내, 기페어링 덱은 기존 등록 안내. 보안 검증: 토큰 누락/오류 401, 미허용 Origin·위조 Host는 유효 토큰이어도 403, `127.0.0.1` 루프백 전용. **외부 호스팅 페이지**: 동일 정적 파일을 다른 포트에서 서빙해 테스트 — 허용 전에는 브라우저가 요청을 차단, `toss-connector console allow` 후 재시작 없이 연동 |
 | NixOS 모듈 | `nix build .#toss-connector`(단위 테스트 포함)와 `nix flake check` 모듈 검사 통과: 모듈 활성화 NixOS에서 `toss-connector.service`(사용자 서비스)가 기대한 `ExecStart`·PATH·타깃으로 생성되고 `autostart = false` 시 패키지만 설치. 타 flake에서 입력으로 참조한 평가도 통과. Nix 빌드 바이너리를 동일 서비스 조건(`systemd-run --user`, 동일 PATH)으로 실행 시 덱 연결·재생 정보 전송 동작, 등록한 명령이 홈 디렉터리에서 실행되고 `wpctl`·`xdg-open`을 PATH에서 탐색. 두 번째 인스턴스 실행 시 중복 실행 종료(코드 3) |
 | NixOS 관리형 설정 | `nix flake check`: 모듈 `config` 지정 시 검증 통과한 `/etc/toss-connector/managed.json` 생성(ID 자동 파생 및 명시 ID 유지), 잘못된 설정(미지원 권한, 상태 커맨드 없는 주기 지정) 시 빌드 실패. 실기기 연동: 해당 파일 지정 실행 시 `strict = false`에서 고정 권한 거부 불가, 고정 명령 삭제·중복 이름 등록 차단, 사용자 명령 4개 정상 동작. `strict = true`로 변경하자 **재시작 없이** 고정 명령 1개만 남고 나머지 명령 위젯 흐려짐. 콘솔에 잠긴 항목별 `Nix` 태그 및 토글·수정·삭제 잠금. 파일 제거 후 재실행 시 기존 상태 복원 |
@@ -922,7 +945,8 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 - NixOS 모듈을 실제 호스트 시스템에 `nixos-rebuild`로 배포하고 로그인 자동 실행 확인(평가 및 수동 `systemd-run`까지만 확인). `aarch64-linux` 빌드(평가만 확인)
 - 스위치·노브를 실제 프로그램(볼륨, 전원 프로필 등)에 물려 실사용, 노브 드래그 감도(이동 거리, 가속) 체감 튜닝
 - `--state` 없는 스위치·노브, `--state` 타임아웃/실패 시 덱 UI 동작(단위 테스트로만 확인)
-- 덱 Wi-Fi 미연결 상태에서 슬립 거절(단위 테스트로만 확인), 수 시간 이상 장시간 절전 후 복귀
+- 절전 중 소비 전력(측정하지 않음), 수 시간 이상 장시간 절전 후 복귀
+- 카드 리더: FeliCa만 또는 ISO14443-A만 지원하는 NFC 카드(두 방식을 함께 지원하는 오락실 카드로만 시험), 덱이 절전 중일 때 카드로 명령 실행, 등록한 카드의 PC가 권한을 거둔 뒤의 거절(코드로만 확인)
 - 덱 예외 경로: 거절 상대에게 IP 미노출, 버전 불일치 `hello`, UI 검증 코드 불일치 수락 무시, `paired` 직후 소켓 종료 후 재페어링, 타 호스트 응답 격리, 손상된 `hosts.json`/`key` 백업 처리(단위 테스트로만 검증)
 - 호스트 예외 경로: 손상된 `decks.json`·`commands.json` 보존 및 무권한 폴백, 액션별 권한 재조회, 느린 플레이어 환경 ping 유지, 버전 불일치 덱 로깅, 앨범 아트 재시도, `pair_confirm` 전 `paired` 거부, 크기 초과 `commands` 절단 전송(모두 목 덱 단위 테스트로만 검증)
 - 기존 설정 디렉터리의 `key`·`console-token` 권한 보정과 새로 쓰는 파일의 권한(0600), 신규 디렉터리 권한(0700) — 테스트 임시 디렉터리로만 확인
@@ -1047,7 +1071,7 @@ Discord, Spotify처럼 외부 서비스와 연동하는 기능에 필요한 키�
 
 **덱에서 쓰기** (`src/app/tossd/src/spotify.rs`)
 
-- 미디어 위젯의 `Source`가 `Spotify`(`"@spotify"`)인 위젯이나 PC+Spotify 위젯(`media.combo`)이 배치에 있을 때만 조회한다. Spotify는 상태 변경을 알려 주지 않으므로 `GET /me/player`를 주기적으로 부른다: 재생 중 3초(곡이 먼저 끝나면 끝난 직후), 일시정지 6초, 재생 기기 없음 10초, 오류 15초, 승인 전 5초. 요청 제한(429)이면 `Retry-After`만큼(최대 120초) 쉰다.
+- 미디어 위젯의 `Source`가 `Spotify`(`"@spotify"`)인 위젯이나 PC+Spotify 위젯(`media.combo`)이 배치에 있을 때만 조회하며, 덱이 절전 중이면 조회하지 않는다. Spotify는 상태 변경을 알려 주지 않으므로 `GET /me/player`를 주기적으로 부른다: 재생 중 3초(곡이 먼저 끝나면 끝난 직후), 일시정지 6초, 재생 기기 없음 10초, 오류 15초, 승인 전 5초. 요청 제한(429)이면 `Retry-After`만큼(최대 120초) 쉰다.
 - 위젯의 버튼은 Web API로 보낸다: 재생/일시정지(`PUT /me/player/play`·`pause`), 이전·다음 곡(`POST /me/player/previous`·`next`), 5초 탐색(`PUT /me/player/seek`), 셔플(`PUT /me/player/shuffle`), 반복(`PUT /me/player/repeat`, none/playlist/track → off/context/track). 누른 뒤 0.4초 뒤에 다시 조회한다. 실패하면 위젯 앞으로 결과를 남긴다(예: `Spotify Premium required`, `No active Spotify device`).
 - 토큰이 거부되면(401) 한 번 갱신해 다시 부른다. 앨범 아트는 곡이 바뀔 때만 받는다(가로 200px 이상 중 가장 작은 이미지, 2MB 이하). 이때 아트의 대표 색(채도가 높은 픽셀에 가중치를 준 평균)도 계산한다.
 - 곡이 바뀔 때마다 좋아요 여부(`GET /me/library/contains`)와 대기열(`GET /me/player/queue`, 최대 20곡)을 다시 묻는다. 재생 기기 이름은 `/me/player`에서 함께 온다.

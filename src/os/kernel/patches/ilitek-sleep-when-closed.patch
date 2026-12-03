@@ -1,0 +1,99 @@
+터치 컨트롤러(ilitek_ts_i2c): 입력 장치를 닫으면 칩을 재우고, 다시 열면 리셋해 깨운다.
+
+원래 드라이버는 시스템 절전(suspend)에서만 칩에 SET_IC_SLEEP을 보낸다. 덱의 절전은 시스템 절전이 아니라
+UI(cage)를 끄는 방식이라, UI가 터치 장치를 닫아도 칩은 계속 깨어 있고 터치할 때마다 인터럽트를 처리했다.
+입력 장치에 open/close를 달아 마지막 사용자가 닫으면(close) 인터럽트를 끄고 칩을 재우며,
+다시 열면(open) SET_IC_WAKE와 리셋으로 깨운다. 잠든 동안에는 suspend/resume이 인터럽트를 건드리지 않게 한다.
+
+--- a/drivers/input/touchscreen/ilitek_ts_i2c.c
++++ b/drivers/input/touchscreen/ilitek_ts_i2c.c
+@@ -61,6 +61,8 @@
+ 	u8				firmware_ver[8];
+ 
+ 	s32				reset_time;
++	bool				irq_ready;
++	bool				ic_asleep;
+ 	s32				screen_max_x;
+ 	s32				screen_max_y;
+ 	s32				screen_min_x;
+@@ -459,6 +461,42 @@
+ 	return 0;
+ }
+ 
++static int ilitek_open(struct input_dev *input)
++{
++	struct ilitek_ts_data *ts = input_get_drvdata(input);
++	int error;
++
++	if (!ts->ic_asleep)
++		return 0;
++
++	error = api_protocol_set_cmd(ts, SET_IC_WAKE, NULL, NULL);
++	if (error)
++		dev_warn(&ts->client->dev, "wake command failed: %d\n", error);
++	ilitek_reset(ts, ts->reset_time);
++	ts->ic_asleep = false;
++	enable_irq(ts->client->irq);
++
++	return 0;
++}
++
++static void ilitek_close(struct input_dev *input)
++{
++	struct ilitek_ts_data *ts = input_get_drvdata(input);
++	int error;
++
++	if (!ts->irq_ready || ts->ic_asleep)
++		return;
++
++	disable_irq(ts->client->irq);
++	error = api_protocol_set_cmd(ts, SET_IC_SLEEP, NULL, NULL);
++	if (error) {
++		dev_warn(&ts->client->dev, "sleep command failed: %d\n", error);
++		enable_irq(ts->client->irq);
++		return;
++	}
++	ts->ic_asleep = true;
++}
++
+ static int ilitek_input_dev_init(struct device *dev, struct ilitek_ts_data *ts)
+ {
+ 	int error;
+@@ -471,6 +509,9 @@
+ 	ts->input_dev = input;
+ 	input->name = ILITEK_TS_NAME;
+ 	input->id.bustype = BUS_I2C;
++	input->open = ilitek_open;
++	input->close = ilitek_close;
++	input_set_drvdata(input, ts);
+ 
+ 	__set_bit(INPUT_PROP_DIRECT, input->propbit);
+ 
+@@ -596,6 +637,7 @@
+ 		dev_err(dev, "request threaded irq failed: %d\n", error);
+ 		return error;
+ 	}
++	ts->irq_ready = true;
+ 
+ 	return 0;
+ }
+@@ -606,6 +648,9 @@
+ 	struct ilitek_ts_data *ts = i2c_get_clientdata(client);
+ 	int error;
+ 
++	if (ts->ic_asleep)
++		return 0;
++
+ 	disable_irq(client->irq);
+ 
+ 	if (!device_may_wakeup(dev)) {
+@@ -623,6 +668,9 @@
+ 	struct ilitek_ts_data *ts = i2c_get_clientdata(client);
+ 	int error;
+ 
++	if (ts->ic_asleep)
++		return 0;
++
+ 	if (!device_may_wakeup(dev)) {
+ 		error = api_protocol_set_cmd(ts, SET_IC_WAKE, NULL, NULL);
+ 		if (error)

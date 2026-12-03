@@ -139,7 +139,6 @@ impl Hosts {
             name: self.deck_name.clone(),
             status: status.to_string(),
             addrs: if known { sys::addresses() } else { Vec::new() },
-            wake: if known { sys::wake_mac() } else { String::new() },
         };
         if proto != PROTO_VERSION {
             let _ = conn.send(&hello(STATUS_DENIED, false));
@@ -233,7 +232,8 @@ impl Hosts {
     fn serve(self: &Arc<Self>, conn: &Arc<Conn>, reader: &mut TcpStream, peer: &Peer, caps: Vec<String>) -> io::Result<()> {
         let (old, renamed) = {
             let mut inner = self.inner.lock().unwrap();
-            let watch = inner.watch.get(&peer.key).cloned().unwrap_or_default();
+            let watch = inner.watch_for(&peer.key);
+            let asleep = inner.asleep;
             let Some(e) = inner.entries.iter_mut().find(|e| e.info.id == peer.key) else {
                 return Ok(());
             };
@@ -248,6 +248,7 @@ impl Hosts {
             self.publish_audio(&inner);
             self.publish_levels(&inner);
             let _ = conn.send(&DeckMsg::Watch { metrics: watch.metrics, audio: watch.audio });
+            let _ = conn.send(&DeckMsg::Standby { asleep });
             self.publish(&inner);
             (old, renamed)
         };
@@ -357,6 +358,12 @@ impl Hosts {
                     let done = self.events.sleep();
                     eprintln!("host: {}의 절전 요청: {}", peer.name, done.as_ref().map(|()| "진입").unwrap_or_else(|e| e));
                     let _ = conn.send(&DeckMsg::Sleeping { ok: done.is_ok(), reason: done.err().unwrap_or_default() });
+                }
+                HostMsg::Wake => {
+                    let done = self.events.wake();
+                    eprintln!("host: {}의 깨우기 요청: {}", peer.name, done.as_ref().map(|()| "깨어 있음").unwrap_or_else(|e| e));
+                    let asleep = self.inner.lock().unwrap().asleep;
+                    let _ = conn.send(&DeckMsg::Standby { asleep });
                 }
                 HostMsg::Result { id, ok, error } => {
                     let error = clean(&error, ERROR_MAX);

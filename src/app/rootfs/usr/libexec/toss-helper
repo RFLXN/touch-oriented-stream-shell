@@ -5,18 +5,60 @@
 # 스트림덱 데몬(`tossd`)은 비권한 사용자로 동작하므로 이 작업들을 직접 수행할 수 없다.
 # 이 스크립트가 FIFO(`/run/toss-helper`)를 열어 두고 대기하다가 명령이 한 줄씩 들어오면 순서대로 실행한다.
 # FIFO는 `root`와 `tossd` 그룹만 쓸 수 있으며, 아래 명령 외에는 모두 무시한다.
-#   poweroff   전원 종료
-#   sleep      얕은 절전(`s2idle`) 진입. 진입 전 Wi-Fi 매직 패킷(WoWLAN)을 활성화한다(유일한 웨이크업 경로).
-#              깊은 절전(`deep`)은 이 기기에서 복귀하지 못하므로 사용하지 않는다(`docs/01-findings.md`).
-#   ssh on     SSH 서버(`dropbear`) 시작
-#   ssh off    SSH 서버 중지 및 기존 세션 강제 종료(이후 22번 포트 수신 중단).
-#              활성화 상태는 데몬이 `/data/toss/settings.json`에 기록하며(`"ssh": false`면 비활성),
-#              부팅 시 실행 여부도 이를 따른다(`/etc/conf.d/dropbear`의 `start_pre` — `nix/build-rootfs.sh`).
+#   poweroff      전원 종료
+#   standby on    절전 진입. 시스템 절전이 아니라 화면과 터치만 끄고 데몬과 네트워크는 깨어 있다(`src/app/tossd/src/standby.rs`).
+#                 1. 대기 FIFO(`/run/toss-standby`)를 만든다. 키오스크(`tf-kiosk`)는 이것이 있는 동안 UI를 띄우지 않고 기다린다.
+#                 2. UI 컴포지터(`cage`)를 끝낸다. UI가 터치 장치를 닫으면 터치 드라이버가 칩을 재운다
+#                    (커널 패치 `src/os/kernel/patches/ilitek-sleep-when-closed.patch`).
+#                 3. 프레임버퍼 콘솔을 떼고(`vtcon1`) 화면을 끈다(`fb0/blank` = 4, DPMS 끔. 패널 전원과 백라이트도 꺼진다).
+#                    콘솔을 떼는 까닭: 콘솔이 붙어 있으면 버튼 입력(음량 키 등) 하나에도 커널이 화면을 다시 켠다.
+#                 4. 큰 코어(cpu4, cpu5)를 내리고 남은 코어의 클럭 정책을 `powersave`로 바꾼다(원래 정책은 기억해 둔다).
+#   standby off   위를 되돌린다. 마지막에 대기 FIFO에 한 줄을 써서 키오스크가 UI를 다시 띄우게 한다.
+#   ssh on        SSH 서버(`dropbear`) 시작
+#   ssh off       SSH 서버 중지 및 기존 세션 강제 종료(이후 22번 포트 수신 중단).
+#                 활성화 상태는 데몬이 `/data/toss/settings.json`에 기록하며(`"ssh": false`면 비활성),
+#                 부팅 시 실행 여부도 이를 따른다(`/etc/conf.d/dropbear`의 `start_pre` — `nix/build-rootfs.sh`).
 #
-# 읽기-쓰기 FD(`3<>`)를 유지한 채 순차 처리하므로 이전 작업 수행 중 들어온 요청도 유실되지 않고 대기 후 처리된다
-# (그래서 데몬은 연속 절전 요청을 `SLEEP_GAP`으로 제한한다 — `src/app/tossd/src/device.rs`).
+# 읽기-쓰기 FD(`3<>`)를 유지한 채 순차 처리하므로 이전 작업 수행 중 들어온 요청도 유실되지 않고 대기 후 처리된다.
 # FIFO 생성에 실패하면(동일 이름의 일반 파일 존재 등) 무한 루프에 빠지지 않도록 종료해 서비스 관리자가 재시작하게 둔다.
 fifo=/run/toss-helper
+gate=/run/toss-standby
+governor=/run/toss-standby.governor
+cpu=/sys/devices/system/cpu
+big="4 5"
+
+standby_on() {
+	[ -p "$gate" ] || mkfifo -m 600 "$gate" || return 1
+	killall -q cage
+	i=0
+	while pidof cage >/dev/null && [ $i -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	echo 0 >/sys/class/vtconsole/vtcon1/bind 2>/dev/null
+	echo 4 >/sys/class/graphics/fb0/blank 2>/dev/null
+	for c in $big; do
+		echo 0 >"$cpu/cpu$c/online" 2>/dev/null
+	done
+	cat "$cpu/cpufreq/policy0/scaling_governor" >"$governor" 2>/dev/null
+	echo powersave >"$cpu/cpufreq/policy0/scaling_governor" 2>/dev/null
+}
+
+standby_off() {
+	[ -s "$governor" ] && cat "$governor" >"$cpu/cpufreq/policy0/scaling_governor" 2>/dev/null
+	rm -f "$governor"
+	for c in $big; do
+		echo 1 >"$cpu/cpu$c/online" 2>/dev/null
+	done
+	echo 0 >/sys/class/graphics/fb0/blank 2>/dev/null
+	echo 1 >/sys/class/vtconsole/vtcon1/bind 2>/dev/null
+	[ -p "$gate" ] || return 0
+	exec 4<>"$gate"
+	echo go >&4
+	exec 4>&-
+	rm -f "$gate"
+}
+
 if [ ! -p "$fifo" ] && ! mkfifo "$fifo"; then
 	logger -t toss-helper "$fifo 생성 실패"
 	exit 1
@@ -29,14 +71,13 @@ while read -r cmd <&3; do
 		logger -t toss-helper "전원 종료(UI 요청)"
 		poweroff
 		;;
-	sleep)
+	"standby on")
 		logger -t toss-helper "절전 진입"
-		for phy in /sys/class/ieee80211/*; do
-			[ -e "$phy" ] && iw phy "${phy##*/}" wowlan enable magic-packet >/dev/null 2>&1
-		done
-		sleep 1
-		echo freeze >/sys/power/state
-		logger -t toss-helper "절전 복귀"
+		standby_on
+		;;
+	"standby off")
+		logger -t toss-helper "절전 해제"
+		standby_off
 		;;
 	"ssh on")
 		logger -t toss-helper "SSH 활성화"

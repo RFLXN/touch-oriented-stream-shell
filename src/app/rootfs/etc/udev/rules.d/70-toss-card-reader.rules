@@ -1,0 +1,3 @@
+# 카드 리더(마그네틱·NFC)가 들어 있는 결제 보안 프로세서의 시리얼 포트(UART3)를 데몬(`tossd`)이 열 수 있게 그룹을 열어 준다.
+# 데몬이 이 포트로 카드를 읽는다(`src/app/tossd/src/cards/`).
+KERNEL=="ttyS3", GROUP="tossd", MODE="0660"

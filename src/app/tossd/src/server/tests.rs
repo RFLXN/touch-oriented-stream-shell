@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 fn start(store: layout::Store, host: Option<(SocketAddr, PathBuf)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    thread::spawn(move || run(listener, store, Device::default(), "/nonexistent/wpa/wlan0".into(), host));
+    thread::spawn(move || run(listener, store, Device::default(), "/nonexistent/wpa/wlan0".into(), host, None));
     url
 }
 
@@ -121,9 +121,9 @@ impl Host {
         }
     }
 
-    /// 덱이 보낸 다음 메시지(`Ping`, `Watch`, `VaultState`는 건너뜀)
+    /// 덱이 보낸 다음 메시지(`Ping`, `Watch`, `VaultState`, `Standby`는 건너뜀)
     fn next(&mut self) -> DeckMsg {
-        self.next_that(|m| (!matches!(m, DeckMsg::Ping | DeckMsg::Watch { .. } | DeckMsg::VaultState { .. })).then_some(m))
+        self.next_that(|m| (!matches!(m, DeckMsg::Ping | DeckMsg::Watch { .. } | DeckMsg::VaultState { .. } | DeckMsg::Standby { .. })).then_some(m))
     }
 
     fn next_watch(&mut self) -> Vec<String> {
@@ -274,7 +274,12 @@ fn hosts_pair_then_exchange_state_and_actions() {
     let DeckMsg::Action { id, name, args } = host.next() else { panic!("Action 메시지가 아님") };
     assert_eq!((name.as_str(), &args["id"]), ("command.run", &Value::from("c0ffee00")));
     host.send(HostMsg::Sleep);
-    assert_eq!(host.next(), DeckMsg::Sleeping { ok: false, reason: "no_wifi".into() });
+    assert_eq!(host.next(), DeckMsg::Sleeping { ok: false, reason: "unavailable".into() });
+    host.send(HostMsg::Wake);
+    assert!(!host.next_that(|m| match m {
+        DeckMsg::Standby { asleep } => Some(asleep),
+        _ => None,
+    }));
     host.send(HostMsg::Result { id, ok: false, error: "not_allowed".into() });
     let result = next(&mut ui, "result");
     assert_eq!((&result["widget"], &result["ok"], &result["error"]), (&Value::from(41), &Value::from(false), &Value::from("not_allowed")));
@@ -307,7 +312,7 @@ fn hosts_pair_then_exchange_state_and_actions() {
 }
 
 /// 페어링 경계 사례:
-///   - 거절된 호스트로 보내는 `hello` 응답에는 덱 주소와 WoWLAN MAC 주소가 비어 있다. 프로토콜 버전이 달라도 `hello`(덱 버전)는 반환된다.
+///   - 거절된 호스트로 보내는 `hello` 응답에는 덱 주소가 비어 있다. 프로토콜 버전이 달라도 `hello`(덱 버전)는 반환된다.
 ///   - 호스트가 보낸 이름과 `caps`는 정제되어 UI로 전달된다.
 ///   - UI에 표시된 것과 다른 코드의 페어링 수락 요청은 무시된다.
 ///   - 호스트가 `paired`를 받자마자 연결을 닫아도(`toss-connector pair` 동작) 후보 슬롯이 비워져 다른 호스트가 이어서 페어링할 수 있다.
@@ -318,7 +323,7 @@ fn pairing_frees_the_candidate_and_strangers_learn_nothing() {
     let url = start(layout::Store::default(), Some((host_addr, dir.clone())));
     let mut ui = connect(&url);
     let odd_hello = |proto: u32, pair: bool| HostMsg::Hello { proto, name: "pc\u{1b}[31m\n".to_string() + &"x".repeat(500), os: "linux".into(), caps: vec!["media.control".into(), "bad cap\n".into()], pair };
-    let closed = |hello: &DeckMsg| matches!(hello, DeckMsg::Hello { proto: PROTO_VERSION, status, addrs, wake, .. } if status == "denied" && addrs.is_empty() && wake.is_empty());
+    let closed = |hello: &DeckMsg| matches!(hello, DeckMsg::Hello { proto: PROTO_VERSION, status, addrs, .. } if status == "denied" && addrs.is_empty());
     let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
 
     let mut host = Host::attach(host_addr, &a, odd_hello(PROTO_VERSION, true));

@@ -133,7 +133,7 @@ nix develop -c src/scripts/tf-net.sh 'apk update && apk upgrade'
 | 폰트 | Noto Sans CJK와 Noto Serif CJK (Regular, Bold). 한·중·일·영 모두 지원. 고정 폭 숫자용 `Noto Sans Mono CJK` 포함. 그 밖에 DejaVu |
 | 백라이트 | `/sys/class/backlight/backlight/brightness` (0~255) |
 | 터치 | 입력 장치 `ilitek_ts`. 멀티터치 10점, 좌표 0~16383 (두 축) |
-| 버튼 | 입력 장치 `adc-keys`. 하부 초기화 버튼이 `KEY_VOLUMEUP`. `KEY_VOLUMEDOWN`도 정의돼 있으나 물리 버튼 매핑은 미확인 |
+| 버튼 | 입력 장치 `adc-keys`. 하부 초기화 버튼이 `KEY_VOLUMEUP`. `KEY_VOLUMEDOWN`도 정의돼 있으나 물리 버튼 매핑은 미확인. 전원 버튼은 입력 장치 `gpio-keys`의 `KEY_POWER`로 DTS에 정의돼 있다(2026-12-03에 추가. 절전에 쓴다, 3.16절 "화면 밝기, 절전, 전원 끄기") |
 | USB | 디바이스 모드 전용. 가젯 기능으로 시리얼, 이더넷(RNDIS) 사용 중 |
 | Wi-Fi | `wlan0` (BCM43455, 2.4/5GHz). 스캔 확인, 접속은 3.15절 |
 | 블루투스 | `hci0` (BR/EDR + LE). 주변 기기 스캔 확인 |
@@ -449,8 +449,9 @@ src/scripts/tf-ssh.sh '/root/myapp'
 5. **위젯과 레이아웃 편집**: 미디어 제어, 음량 믹서, 리소스 미터(덱 자체 및 PC), 랙과 명령 위젯(버튼, 스위치, 노브). 레이아웃은 기기에서 직접 편집해 저장(3.16절). 위젯 추가 방법은 3.17절 참고.
 6. **설정**: 화면 밝기, 테마, 글래스 효과, Wi-Fi 접속(3.15절), SSH 토글, 페어링, 절전, 전원 끄기.
 7. **PC 연동**: 페어링, 암호화, 호스트 권한 제어, 재생 정보·제어, 리소스 모니터링, 등록 명령(실행, 스위치, 노브), 절전·웨이크업([04-host-link.md](04-host-link.md)).
-8. **PC 커넥터**: `toss-connector`, 웹 콘솔, NixOS 모듈(설치, 자동 실행, 권한·명령 선언적 관리).
-9. **빌드 및 배포**: 저장소 기준 전체 이미지 재현성 빌드 및 단일 명령 플래싱. 개발 중에는 플래싱 없이 푸시 테스트 가능.
+8. **카드 리더**: 내장 마그네틱 카드 리더와 NFC 리더(FeliCa, ISO14443-A)로 등록한 카드를 인식해 PC 명령 실행(3.16절 "카드 리더").
+9. **PC 커넥터**: `toss-connector`, 웹 콘솔, NixOS 모듈(설치, 자동 실행, 권한·명령 선언적 관리).
+10. **빌드 및 배포**: 저장소 기준 전체 이미지 재현성 빌드 및 단일 명령 플래싱. 개발 중에는 플래싱 없이 푸시 테스트 가능.
 
 남은 항목은 분야별로 분리해 정리했다:
 
@@ -536,13 +537,13 @@ Wi-Fi가 연결되면 기기가 직접 인터넷에 나가므로 `tf-net.sh` 없
 | 위치 | eMMC `cache` 파티션(384MB, 가용 공간 약 343MB). 순정 안드로이드가 쓰던 파티션이며 이 시스템은 덮어쓰지 않는다(`deploy.sh`는 `boot`, `recovery`, `userdata`만 기록) |
 | 마운트 | 서비스 `tf-data`(`src/os/rootfs/etc/init.d/tf-data`, `boot` 런레벨). 파티션을 이름으로 찾아 fsck 후 `/data`에 마운트하고, 앱 디렉터리 `/data/toss/`를 만들어 데몬 사용자 소유로 넘긴다. 데몬 서비스(`tossd`)는 이 서비스 이후에 시작된다 |
 | 파일시스템 | 기존 ext4를 **그대로** 사용한다(포맷하지 않음). 따라서 안드로이드가 남긴 디렉터리(`backup`, `customer`, `recovery` 등)가 함께 보인다. 건드리지 않으면 된다. 원본 내용은 `local/backup/cache.img`에 있다 |
-| 현재 저장 데이터 | `/data/wifi/wpa_supplicant.conf`(저장된 Wi-Fi AP와 비밀번호), `/data/toss/`(화면 밝기, SSH 활성 여부, 화면 테마(다크 모드, 글래스 효과)를 담은 `settings.json`, 덱 신원 키 `key`와 페어링 호스트 목록 `hosts.json` — [04-host-link.md](04-host-link.md) 4.9절 —, 사용자가 편집한 레이아웃 `layout.json` — 3.16절 "레이아웃 편집", 외부 연동 키를 암호화해 둔 금고 `vault.json`과 그 키 `vault.key`(둘 다 0600) — [04-host-link.md](04-host-link.md) 4.15절, 웹페이지 아이콘 버튼의 사이트 아이콘 `icons/`) |
+| 현재 저장 데이터 | `/data/wifi/wpa_supplicant.conf`(저장된 Wi-Fi AP와 비밀번호), `/data/toss/`(화면 밝기, SSH 활성 여부, 화면 테마(다크 모드, 글래스 효과), 자동 절전 여부를 담은 `settings.json`, 덱 신원 키 `key`와 페어링 호스트 목록 `hosts.json` — [04-host-link.md](04-host-link.md) 4.9절 —, 사용자가 편집한 레이아웃 `layout.json` — 3.16절 "레이아웃 편집", 외부 연동 키를 암호화해 둔 금고 `vault.json`과 그 키 `vault.key`(둘 다 0600) — [04-host-link.md](04-host-link.md) 4.15절, 웹페이지 아이콘 버튼의 사이트 아이콘 `icons/`, 등록한 카드와 카드 ID용 솔트를 담은 `cards.json`(3.16절 "카드 리더")) |
 | 추후 추가 대상 | UI 표시 설정(테마, 글래스 효과) — 현재는 미저장 |
 
 - 파일시스템이 손상돼 마운트에 실패하면 서비스가 새로 포맷한다(기존 데이터 소실). 파티션 자체가 없거나 포맷 후에도 마운트에 실패하면 `/data`는 루트 위 디렉터리로 남으며, 이 경우 재플래싱 시 함께 초기화된다. 그 상태에서도 `/data/toss/`는 만들어지므로 앱은 다음 플래싱 전까지 정상적으로 읽고 쓴다.
 - 확인 명령: `src/scripts/tf-ssh.sh 'mountpoint /data && df -h /data'`
 - **`/data/toss/`의 파일은 원자적으로 기록한다.** 같은 디렉터리의 임시 파일(`<이름>.new`)에 쓰고 fsync까지 마친 뒤 이름을 바꾼다. 쓰는 도중 전원이 끊겨도 이전 파일이나 새 파일 중 하나가 온전히 남는다.
-- **파싱할 수 없는 파일은 덮어쓰지 않고 백업한다.** 이름 뒤에 `.bad`를 붙여 치워 두고(`layout.json.bad`, `hosts.json.bad`, `settings.json.bad`, `key.bad`, `vault.json.bad`, `vault.key.bad`) 데몬 로그에 사유를 남긴 뒤, 해당 파일이 없는 것처럼 기본 상태로 기동한다(기본 레이아웃, 빈 페어링 목록, 새 키). 규칙에 어긋난 레이아웃도 동일하다. 구현은 `src/app/tossd/src/persist.rs`에 있다.
+- **파싱할 수 없는 파일은 덮어쓰지 않고 백업한다.** 이름 뒤에 `.bad`를 붙여 치워 두고(`layout.json.bad`, `hosts.json.bad`, `settings.json.bad`, `key.bad`, `vault.json.bad`, `vault.key.bad`, `cards.json.bad`) 데몬 로그에 사유를 남긴 뒤, 해당 파일이 없는 것처럼 기본 상태로 기동한다(기본 레이아웃, 빈 페어링 목록, 새 키). 규칙에 어긋난 레이아웃도 동일하다. 구현은 `src/app/tossd/src/persist.rs`에 있다.
 - 데몬은 시작 시 `/data/toss` 쓰기 가능 여부를 확인해 불가능하면 로그에 한 줄 남긴다(`…에 쓸 수 없습니다`). 이 경우 레이아웃, 페어링, 설정은 재부팅 시 유지되지 않는다.
 - 기기를 초기 상태로 되돌리려면(저장된 AP 전체 삭제) 기기에서 `/data/wifi` 디렉터리를 지우고 재부팅한다.
 - `/data` 내용은 PC에 백업되지 않는다. 기기를 분실하거나 `cache` 파티션을 덮어쓰면 소실된다.
@@ -575,7 +576,7 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 |---|---|---|---|
 | 데몬 `tossd` | `src/app/tossd/` | Rust. 기기용 정적 바이너리로 크로스 빌드 | `/usr/bin/tossd`, OpenRC 서비스 `tossd`(사용자 `tossd`), 로그 `/var/log/tossd.log` |
 | UI | `src/app/ui/` | 순수 QML (네이티브 코드 없음). Qt Quick이 GPU로 렌더링 | `/usr/share/toss/ui/`, `toss-shell`이 실행 (키오스크가 구동) |
-| 기기 배치 파일 | `src/app/rootfs/` | 서비스 스크립트, 런처 스크립트, root 헬퍼 `toss-helper`(전원, 절전, SSH) | 루트의 동일 경로 |
+| 기기 배치 파일 | `src/app/rootfs/` | 서비스 스크립트, 런처 스크립트, root 헬퍼 `toss-helper`(전원, 절전, SSH), 전원 버튼과 카드 리더 udev 규칙 | 루트의 동일 경로 |
 | 리소스 측정 | `src/app/meter/` | Rust (`toss-meter`). 덱과 PC가 공용 | 데몬에 내장 |
 | 호스트 프로토콜, PC 커넥터 | `src/app/proto/`, `src/app/host/` | Rust | 덱에는 프로토콜만 데몬에 내장. [04-host-link.md](04-host-link.md) 참고 |
 
@@ -585,8 +586,9 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 |---|---|---|
 | 위젯 | 미디어 제어(4×2), 음량 믹서(PC의 앱별 음량·레벨 미터·출력 장치, 크기 6종), 리소스 미터(덱 자체 및 PC의 CPU·메모리·GPU·디스크·네트워크·온도, 크기 4종), 랙과 내부 명령 위젯 4종(버튼, 스위치, 단계 노브, 연속 노브), 웹페이지 버튼 2종(일반, 사이트 아이콘) | 아래 "앱과 위젯" |
 | 레이아웃 | 페이지당 4×6 타일. 기기에서 직접 편집해 기기에 저장. 초기 레이아웃은 1페이지에 미디어 제어와 리소스 미터(덱 자체 온도, 메모리, 로드) 배치 | 아래 "레이아웃 편집" |
-| 설정 | 화면 밝기, 테마, 글래스 효과, Wi-Fi, SSH 켜고 끄기, 페어링, 외부 연동 키(덱 금고) 상태와 PC별 허용, 레이아웃 편집·초기화, 절전, 전원 끄기 | 아래 "UI 구성" |
-| PC 연동 | 페어링된 PC의 재생 정보 표시 및 제어. PC 리소스 사용량 표시. 등록된 명령 실행 및 스위치·노브 조작. PC 브라우저에서 웹페이지 열기. 외부 연동 키를 덱에 보관하고 PC에 토큰만 빌려주기(Discord). PC에서 덱 슬립·웨이크업 제어 | [04-host-link.md](04-host-link.md) |
+| 설정 | 화면 밝기, 테마, 글래스 효과, Wi-Fi, SSH 켜고 끄기, 페어링, 외부 연동 키(덱 금고) 상태와 PC별 허용, 레이아웃 편집·초기화, 카드 등록과 삭제, 절전과 자동 절전, 전원 끄기 | 아래 "UI 구성" |
+| 카드 | 덱에 내장된 마그네틱 카드 리더와 NFC 리더로 카드를 인식해, 카드마다 연결해 둔 PC 명령을 실행(NFC는 FeliCa와 ISO14443-A) | 아래 "카드 리더" |
+| PC 연동 | 페어링된 PC의 재생 정보 표시 및 제어. PC 리소스 사용량 표시. 등록된 명령 실행 및 스위치·노브 조작. PC 브라우저에서 웹페이지 열기. 외부 연동 키를 덱에 보관하고 PC에 토큰만 빌려주기(Discord). PC에서 덱 절전·깨우기 제어, `toss-connector`가 실행되면 덱 깨우기 | [04-host-link.md](04-host-link.md) |
 
 ### UI 구성
 
@@ -611,7 +613,9 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 | | `Reset layout` | 기본 레이아웃으로 초기화(확인 다이얼로그) |
 | `DEVICES` | `Paired devices` | 페어링된 PC 목록, 신규 페어링, 삭제(확인 다이얼로그. [04-host-link.md](04-host-link.md) 4.4절) |
 | `INTEGRATIONS` | 서비스(현재는 `Discord`) | 덱 금고에 보관한 키의 상태(없음, 승인 전, 연결됨), 금고를 쓰도록 허용한 PC 목록과 해제(`REVOKE`), 키 삭제(`FORGET KEY`, 확인 다이얼로그). 키는 여기서 입력하지 않고 PC에서 보낸다([04-host-link.md](04-host-link.md) 4.15절) |
-| `POWER` | `Sleep` | 절전 진입(확인 다이얼로그). Wi-Fi 연결 시에만 가능 |
+| `CARDS` | `Cards and tags` | 등록한 마그네틱 카드와 NFC 태그 목록, 새 카드 등록(`ADD CARD`), 삭제(확인 다이얼로그). 카드를 인식하면 연결해 둔 PC 명령을 실행한다(아래 "카드 리더"). 기기에 저장됨 |
+| `POWER` | `Sleep` | 절전 진입(화면과 터치를 끈다. 확인 없이 바로 들어가며 전원 버튼이나 PC로 깨운다) |
+| | `Sleep when no PC is connected` | 자동 절전(토글): 페어링된 PC가 하나도 연결돼 있지 않은 채 30초가 지나면 절전에 들어간다. 기기에 저장됨(기본 켬) |
 | | `Power off` | 전원 종료(확인 다이얼로그) |
 
 ### 용어 정리
@@ -734,32 +738,37 @@ PC에서 소리를 내는 앱마다 스트립 하나를 두고 음량, 음소거
 
 ### 화면 밝기, 절전, 전원 끄기
 
-설정의 `DISPLAY` → `Brightness`(슬라이더)와 `POWER` → `Sleep`, `Power off`(모두 확인 다이얼로그)다. 데몬이 비루트 사용자(`tossd`)로 동작하므로 별도 경로로 권한을 위임했다.
+설정의 `DISPLAY` → `Brightness`(슬라이더)와 `POWER` → `Sleep`, `Sleep when no PC is connected`(토글), `Power off`(확인 다이얼로그)다. 덱의 전원 버튼으로도 절전에 들어가고 나온다. 데몬이 비루트 사용자(`tossd`)로 동작하므로 별도 경로로 권한을 위임했다.
 
 | | 제어 방식 | 정의 위치 |
 |---|---|---|
 | 밝기 | 백라이트 밝기 파일(`/sys/class/backlight/backlight/brightness`, 0~255)을 데몬 서비스 기동 시 `tossd` 그룹에 열어 둔다. 데몬이 해당 파일에 직접 write | `src/app/rootfs/etc/init.d/tossd`의 `start_pre` |
-| 전원 | root 권한 헬퍼가 FIFO(`/run/toss-helper`, root와 `tossd` 그룹만 쓰기 가능)를 열고 대기한다. 데몬이 `poweroff`를 쓰면 헬퍼가 `poweroff`를 실행한다(서비스를 순차 종료하는 정상 종료). 받는 명령은 `poweroff`, `sleep`, `ssh on`, `ssh off` 4종뿐이다. 헬퍼는 FIFO를 열어 둔 채 수신한 명령을 순차 처리한다 — 앞선 작업 중 들어온 명령도 유실되지 않고 순서대로 실행된다. FIFO 생성에 실패하면 종료하고 서비스가 재실행한다 | `src/app/rootfs/usr/libexec/toss-helper`, 서비스 `toss-helper` |
-| 절전 | 같은 FIFO에 `sleep`을 쓴다. 헬퍼가 Wi-Fi 매직 패킷 웨이크업을 켜고(`iw phy … wowlan enable magic-packet`) 얕은 절전(`echo freeze > /sys/power/state`)에 진입한다. 데몬은 슬립 직후 5초 안에 들어온 `sleep` 요청은 버린다 — 연타된 요청이 깨어난 직후 덱을 다시 재우는 것을 방지 | 위와 동일 |
+| 전원 | root 권한 헬퍼가 FIFO(`/run/toss-helper`, root와 `tossd` 그룹만 쓰기 가능)를 열고 대기한다. 데몬이 `poweroff`를 쓰면 헬퍼가 `poweroff`를 실행한다(서비스를 순차 종료하는 정상 종료). 받는 명령은 `poweroff`, `standby on`, `standby off`, `ssh on`, `ssh off` 5종뿐이다. 헬퍼는 FIFO를 열어 둔 채 수신한 명령을 순차 처리한다 — 앞선 작업 중 들어온 명령도 유실되지 않고 순서대로 실행된다. FIFO 생성에 실패하면 종료하고 서비스가 재실행한다 | `src/app/rootfs/usr/libexec/toss-helper`, 서비스 `toss-helper` |
+| 절전 | 같은 FIFO에 `standby on`이나 `standby off`를 쓴다. `standby on`이면 헬퍼가 대기 FIFO(`/run/toss-standby`)를 만들고, UI 컴포지터(`cage`)를 끝내고, 프레임버퍼 콘솔을 떼고(`vtcon1`) 화면을 끈다(`/sys/class/graphics/fb0/blank`에 4, DPMS 끔. 패널 전원과 백라이트도 꺼진다). 이어서 큰 코어(cpu4, cpu5)를 내리고 남은 코어의 클럭 정책을 `powersave`로 바꾼다(원래 정책은 기억해 둔다). `standby off`는 이를 거꾸로 되돌리고, 마지막에 대기 FIFO에 한 줄을 써서 키오스크(`tf-kiosk`)가 UI를 다시 띄우게 한다. `cage`가 끝나면 inittab이 `tf-kiosk`를 다시 실행하는데, 키오스크는 대기 FIFO가 있는 동안 `cage`를 띄우지 않고 기다린다 | 위와 동일, `src/os/rootfs/usr/sbin/tf-kiosk` |
+| 전원 버튼 | 장치 트리의 `gpio-keys` 노드(`KEY_POWER`)가 만드는 입력 장치를 데몬이 직접 읽는다. udev 규칙이 이 장치 하나만 `tossd` 그룹에 읽기 권한으로 연다(터치 같은 다른 입력 장치는 열지 않는다) | `src/app/rootfs/etc/udev/rules.d/70-toss-power-key.rules`, `src/os/kernel/dts/rk3399-toss-front.dts` |
 
 - **밝기는 기기에 저장된다.** 슬라이더에서 손을 뗀 최종값을 `/data/toss/settings.json`에 기록해 두고 데몬 기동 시 복원한다. 재플래싱 후에도 유지된다.
 - **최소 밝기 하한을 두었다**(최댓값의 4%, 현재 10). 백라이트가 완전히 꺼지면 화면을 보고 다시 켤 수 없기 때문이다.
-- **절전은 얕은 절전(s2idle)만 사용한다.** 깊은 절전은 이 기기에서 깨어나지 못한다([01-findings.md](01-findings.md)의 "절전 및 네트워크 웨이크업").
-- **잠든 덱을 깨우는 방법은 하나뿐이다: Wi-Fi 매직 패킷.** PC에서 `toss-connector wake`로 전송한다([04-host-link.md](04-host-link.md) 4.10절). 이더넷으로는 깨어나지 않고 화면을 터치해도 깨어나지 않는다(터치 패널이 웨이크업 소스로 미등록). 깨어나지 않을 때는 재부팅 버튼을 누른다.
-- 따라서 **Wi-Fi가 연결된 상태에서만 절전에 들어간다.** 미연결 상태면 설정의 `Sleep` 행이 비활성화되고, PC에서 요청해도 덱이 거절한다(`no_wifi`).
-- 절전 진입 경로는 두 곳이다: 덱 설정, PC의 `toss-connector sleep`.
-- 관련 코드: 데몬 `device.rs`, UI `kit/Slider`와 `shell/SettingsMain`.
+- **절전은 화면과 터치만 끈다.** 시스템 절전(s2idle)을 쓰지 않으므로 데몬, 네트워크, 호스트 연결은 그대로 유지된다. 예전에는 s2idle에 들어가 Wi-Fi 매직 패킷으로만 깨웠고, 2026-12-03에 지금 방식으로 바꿨다(예전 조사 기록은 [01-findings.md](01-findings.md)의 "절전 및 네트워크 웨이크업").
+- **프레임버퍼 콘솔을 떼는 이유**: 콘솔이 붙어 있으면 버튼 입력(음량 키 등) 하나에도 커널이 화면을 다시 켠다.
+- **터치 칩은 UI가 터치 장치를 닫을 때 잠든다.** 원래 드라이버는 시스템 절전에서만 칩을 재우므로, 커널 패치 `ilitek-sleep-when-closed.patch`로 입력 장치를 닫으면 칩을 재우고 다시 열면 깨우게 했다([02-progress.md](02-progress.md) 2.10절 "커널 패치"). 그래서 절전 중에는 화면을 터치해도 깨어나지 않는다.
+- **절전 중에는 데몬도 일을 줄인다.** 1초마다 하던 시스템·기기 상태 수집, 덱 자체 리소스 측정, Spotify 조회를 멈춘다. 연결된 호스트에는 `standby`와 비운 `watch`를 보내 PC 쪽 측정도 멈추게 하고, 깨어나면 원래 구독을 다시 보낸다([04-host-link.md](04-host-link.md) 4.6절).
+- **들어가는 길**: 설정의 `Sleep`, 전원 버튼, PC의 `toss-connector sleep`, 자동 절전(아래). 설정의 `Sleep`은 확인을 묻지 않고 바로 들어간다. 전원 버튼으로 곧바로 되돌릴 수 있기 때문이다.
+- **깨우는 길**: 전원 버튼, PC의 `toss-connector wake`. 그리고 PC의 `toss-connector`가 실행된 뒤나 PC가 절전에서 돌아온 뒤 처음 덱에 붙을 때 `wake`를 보낸다([04-host-link.md](04-host-link.md) 4.10절 "참고 사항").
+- **전원 버튼**은 깨어 있을 때 누르면 절전에 들어가고, 절전 중에 누르면 깨어난다. 앞서 누른 뒤 1초 안에 다시 누른 것은 무시한다. 장치를 찾지 못하거나 열 수 없으면 데몬 로그에 남기고 30초마다 다시 찾는다.
+- **자동 절전**: 페어링된 PC가 하나 이상 있는데 연결된 PC가 없는 상태가 30초(`IDLE_GRACE`) 이어지면 덱이 절전에 들어간다. 페어링된 PC가 없으면 들어가지 않는다. 30초는 데몬이 시작한 때부터도 세며, PC가 연결돼 있는 동안과 UI에서 메시지가 올 때마다 처음부터 다시 센다(UI는 화면을 만지면 `active`를 보내되 10초에 한 번만 보낸다). 설정의 `Sleep when no PC is connected`로 끄고 켜며, `/data/toss/settings.json`의 `auto_sleep`에 저장된다(값이 없으면 켬).
+- 관련 코드: 데몬 `device.rs`(헬퍼에 명령 전달, 자동 절전 설정 저장), `standby.rs`(전원 버튼 감시, 자동 절전 판단), `state.rs`(`set_asleep`, `power_key`), UI `kit/Slider`, `shell/SettingsMain`, `Main.qml`(화면 조작을 데몬에 알림).
 - 헬퍼(`toss-helper`)는 SSH 켜고 끄기도 담당한다(아래 참고).
-- **되돌릴 수 없거나 덱을 쓸 수 없게 되는 작업은 확인 다이얼로그를 거친다**(`shell/ConfirmDialog`). 화면 중앙에 영향 범위와 `CANCEL`, 실행 버튼이 뜨고 바깥 영역을 눌러도 닫힌다. 실행 버튼은 비가역적 작업이면 빨간색, 복구 가능한 작업(절전)이면 주황색이다. 초기에는 "한 번 더 누르면 실행"(인디케이터 점멸) 방식으로 만들었다가 사용자 피드백을 반영해 다이얼로그로 변경했다(2026-11-17). 다이얼로그 호출은 `Main.qml`이 담당한다(`confirm.ask(제목, 설명, 버튼 라벨, 액션, 색상)`). 설정 화면에서 확인이 필요한 작업을 추가할 때는 `confirmAsked(제목, 설명, 버튼 라벨, 액션, 색상)` 시그널을 발생시키면 된다 — 색상은 버튼 색 이름이며 비우면 빨간색이 된다. 현재 확인 다이얼로그를 거치는 작업:
+- **되돌릴 수 없거나 덱을 쓸 수 없게 되는 작업은 확인 다이얼로그를 거친다**(`shell/ConfirmDialog`). 화면 중앙에 영향 범위와 `CANCEL`, 실행 버튼이 뜨고 바깥 영역을 눌러도 닫힌다. 실행 버튼은 빨간색이 기본이고, 복구 가능한 작업에는 주황색(`"orange"`)을 쓰도록 정해 두었다(지금 그런 작업은 없다). 초기에는 "한 번 더 누르면 실행"(인디케이터 점멸) 방식으로 만들었다가 사용자 피드백을 반영해 다이얼로그로 변경했다(2026-11-17). 다이얼로그 호출은 `Main.qml`이 담당한다(`confirm.ask(제목, 설명, 버튼 라벨, 액션, 색상)`). 설정 화면에서 확인이 필요한 작업을 추가할 때는 `confirmAsked(제목, 설명, 버튼 라벨, 액션, 색상)` 시그널을 발생시키면 된다 — 색상은 버튼 색 이름이며 비우면 빨간색이 된다. 현재 확인 다이얼로그를 거치는 작업:
 
 | 작업 | 다이얼로그 제목 | 안내 문구 요약 | 실행 버튼 |
 |---|---|---|---|
 | 전원 끄기 (설정 → `Power off`) | `POWER OFF` | 덱 전원이 꺼짐 | `POWER OFF` (빨강) |
-| 절전 (설정 → `Sleep`) | `SLEEP` | 덱이 절전 모드로 들어가며 페어링된 PC에서 `toss-connector wake`로 깨워야 함 | `SLEEP` (주황) |
 | 레이아웃 초기화 (설정 → `Reset layout`) | `RESET LAYOUT` | 추가·이동한 위젯, 랙, 페이지가 모두 삭제되며 되돌릴 수 없음 | `RESET` (빨강) |
 | 페어링 해제 (설정 → `Paired devices` → 대상 기기 → `FORGET`) | `FORGET DEVICE` | 해당 PC 페어링이 해제되며 다시 쓰려면 재페어링 필요 | `FORGET` (빨강) |
 | 저장된 AP 삭제 (설정 → `Wi-Fi` → 대상 AP → `FORGET`) | `FORGET NETWORK` | 해당 AP 정보를 삭제해 자동 접속되지 않으며, 재접속 시 비밀번호 재입력 필요(개방형 AP는 자동 접속 해제만 안내) | `FORGET` (빨강) |
 | 위젯이 포함된 랙 삭제 (편집 모드 `×`) | `REMOVE RACK` | 해당 랙(라벨이 있으면 라벨명 표시)과 내부 위젯 N개가 삭제되며 되돌릴 수 없음 | `REMOVE` (빨강) |
+| 등록한 카드 삭제 (설정 → `Cards and tags` → 대상 카드) | `FORGET CARD` | 해당 카드가 삭제되어 더 이상 아무것도 실행하지 않음 | `FORGET` (빨강) |
 
 - 확인 버튼을 누르면 해당 작업을 실행하고, 삭제 작업 2종은 목록 화면으로 복귀한다. 빈 랙, 복합 위젯, 랙 내부의 단일 버튼 위젯은 확인 없이 즉시 삭제된다.
 - 전원 끄기는 사용자가 실기기에서 실행해 전원이 내려갔다가 다시 켜진 이력이 있다(데몬 로그에 요청 기록 및 이후 재부팅 확인). 재기동 시 전원 버튼을 눌렀는지 전원을 재인가했는지는 확인되지 않았다.
@@ -782,6 +791,57 @@ PC에서 소리를 내는 앱마다 스트립 하나를 두고 음량, 음소거
 - 인증 방식(무비밀번호 root)은 그대로다. 켜져 있는 동안의 보안 특성은 기존과 동일하다. 공개키 인증만 허용하려면 `flake.nix`의 `ssh.authorizedKeys`를 설정하면 된다.
 - 관련 코드: 데몬 `device.rs`(`set_ssh`), 헬퍼 `src/app/rootfs/usr/libexec/toss-helper`, UI `shell/SettingsMain`.
 
+### 카드 리더 (마그네틱 카드, NFC)
+
+덱에 내장된 마그네틱 카드 리더와 NFC 리더로 카드를 인식해, 카드마다 연결해 둔 PC 명령을 실행한다. 예를 들어 카드를 긁으면 PC에서 정해 둔 곡이 재생되게 할 수 있다(아래 "예: 카드를 긁어 Spotify 곡 재생"). 두 리더는 결제 보안 프로세서(SP) 안에 있고, 데몬이 시리얼 포트(UART3, `/dev/ttyS3`)로 SP에 명령을 보내 카드를 읽는다. 하드웨어와 프로토콜은 [01-findings.md](01-findings.md) 1.3절 "카드 리더와 NFC"에 정리했다. **마그네틱 카드와 NFC 카드 모두 기기에서 동작을 확인했다.** NFC는 FeliCa 카드와 ISO14443-A 카드(Mifare, NTAG 등)를 읽으며, 시험은 두 방식을 함께 지원하는 오락실 카드 한 장으로 했다. ISO14443-B, ISO15693 카드와 접촉식 IC 카드는 다루지 않는다.
+
+| 화면 | 내용 |
+|---|---|
+| 설정 → `CARDS` → `Cards and tags` (`shell/CardsPage`) | 등록한 카드 목록. 줄마다 카드 이름, 종류(`Magnetic card` 또는 `NFC tag`)와 힌트, 실행할 PC와 명령 이름이 나온다. PC의 명령 목록에서 그 명령을 찾지 못하면 PC가 연결돼 있을 때는 `command removed`, 아니면 `not connected`로 표시되고, 페어링이 삭제된 PC면 `PC removed`로 표시된다. 줄을 누르면 삭제 확인 다이얼로그(`FORGET CARD`)가 뜬다. 리더에 연결하지 못했으면 목록 위에 사유가 빨간 글씨로 나오고 `ADD CARD`가 눌리지 않는다 |
+| `ADD CARD` (`shell/CardAddPage`) | 이 화면에 머무는 동안 데몬이 등록 대기 상태가 된다. 카드를 긁거나 태그를 대면 종류와 힌트를 보여 주고, 그 아래에 연결된 PC들의 실행 명령(`run` 종류) 목록을 띄운다. `command.run`을 허용한 연결된 PC의 명령만 나온다. 명령을 누르면 카드를 저장하고 목록 화면으로 돌아간다. 카드 이름은 고른 명령의 이름을 쓴다. 다른 카드를 대면 그 카드로 바뀐다 |
+| 알림 (`shell/CardNotice`) | 등록한 카드를 인식해 PC에 명령을 보내면 화면 가운데에 `CARD`와 카드 이름을 2.5초 동안 띄운다. 위젯의 디스플레이와 섞이지 않게 화면 전체를 살짝 어둡게 덮고 켜진 인디케이터를 붙인다 |
+
+**동작 흐름**
+
+1. PC에 실행 명령을 등록하고 덱에 `command.run`을 허용해 둔다([04-host-link.md](04-host-link.md) 4.6절 "명령"). 명령 버튼과 같은 명령을 쓴다.
+2. 덱의 설정 → `CARDS` → `Cards and tags` → `ADD CARD`를 누르고 카드를 긁는다(NFC 태그는 덱에 댄다).
+3. 나타난 명령 목록에서 하나를 누른다. 카드가 `/data/toss/cards.json`에 저장된다.
+4. 이후 그 카드를 긁으면 데몬이 그 PC에 명령 버튼과 같은 `command.run` 액션을 보내고, 화면 가운데에 알림이 뜬다.
+
+- **카드마다 PC 하나와 명령 하나를 연결한다.** 저장하는 것은 PC(호스트 ID)와 그 PC의 명령 ID다. 그 PC가 연결돼 있지 않거나 `command.run`을 허용하지 않았거나 명령이 지워졌으면 실행되지 않는다. 화면의 알림은 덱이 카드를 인식해 명령을 보낸 시점에 뜨므로, PC가 실제로 실행했는지와는 무관하다(실패 사유는 데몬 로그에 남는다).
+- **같은 카드를 다시 등록하면 바뀐다.** 등록 대기 중에는 이미 등록한 카드를 긁어도 실행하지 않고 등록할 카드로 받으며, 새로 고른 명령으로 덮어쓴다. 카드는 64장까지 등록할 수 있다.
+- **같은 카드가 연달아 읽히면 한 번으로 친다.** 마그네틱 카드는 마지막으로 읽힌 뒤 2초 안에 다시 읽히면 실행하지 않는다. NFC 카드는 대고 있는 동안 확인할 때마다 계속 읽히므로, 2초에 그때의 NFC 확인 간격(깨어 있으면 1초, 절전 중이면 4초)을 더한 시간 안에 다시 읽히면 실행하지 않는다. 그래서 카드를 대고 있는 동안에는 한 번만 실행되고, 뗐다가 다시 대야 다시 실행된다(깨어 있는 덱에서 2~3초 대고 있어 한 번만 실행되는 것을 확인했다. 절전 중의 규칙은 단위 테스트로만 확인했다).
+- **NFC 감지 순서**: FeliCa(`Felica` 슬롯)를 먼저 보고, 없으면 ISO14443-A(`Mifare` 슬롯)를 본다. FeliCa 카드는 IDm, ISO14443-A 카드는 UID를 ID로 쓴다. 두 방식을 함께 지원하는 카드는 대는 위치에 따라 한쪽만 답하기도 하는데, FeliCa를 먼저 보면 이런 카드도 늘 같은 ID로 읽힌다([01-findings.md](01-findings.md) 1.3절 "카드 리더와 NFC").
+- **확인 간격**: 마그네틱 카드는 50ms마다, NFC 카드는 1초마다 확인한다. 덱이 절전 중이면 4배로 느리게 확인한다(200ms, 4초). 절전 중에도 카드를 읽어 명령을 실행하지만 UI가 내려가 있어 알림은 보이지 않는다(코드상의 동작이며 기기에서 확인하지 않았다). SP는 마지막으로 긁은 카드를 한 번 읽어 갈 때까지 기억하므로 확인 간격이 길어도 긁은 카드를 놓치지 않는다.
+- **리더에 연결하지 못하면** 사유를 화면(`Card reader not ready`)과 데몬 로그에 남기고 10초마다 다시 시도한다. 통신 중에 실패해도 핸드셰이크부터 다시 연결한다.
+
+**저장과 개인정보**
+
+- **마그네틱 카드의 트랙 내용은 기기에 남기지 않는다.** 덱마다 처음 한 번 만드는 무작위 값(솔트)과 트랙 1~3을 함께 BLAKE2b로 해시한 값의 앞 16바이트를 ID로 쓴다(`mag-<32자리 16진수>`). 은행 카드를 긁어도 카드 정보가 파일에 남지 않게 하기 위해서다. 솔트가 덱마다 달라 같은 카드도 덱마다 다른 ID가 된다.
+- 화면에 보일 힌트로 트랙 2 첫 필드(은행 카드라면 카드 번호)의 끝 4자리만 남긴다(`··1234`). 숫자가 4자리 미만이면 힌트를 비운다.
+- NFC 카드는 FeliCa면 IDm, ISO14443-A면 UID를 그대로 ID로 쓴다(`nfc-<16진수>`). 힌트도 같은 값이다(목록에 `NFC tag <IDm 또는 UID>`로 보인다).
+- 저장 파일은 `/data/toss/cards.json`(솔트와 카드 목록: ID, 종류, 이름, 힌트, PC, 명령)이다. 재플래싱해도 남는다. 이 파일을 지우면 솔트가 새로 만들어지므로 마그네틱 카드를 다시 등록해야 한다.
+- 데몬 로그에는 카드 이름과 종류만 남긴다(`cards: <이름> 실행`, `cards: 등록되지 않은 magnetic 카드`). 트랙 내용과 힌트는 남기지 않는다.
+
+**예: 카드를 긁어 Spotify 곡 재생**
+
+PC에 그 곡을 여는 실행 명령을 등록하고, 카드를 그 명령에 연결한다. 아래 명령은 예시이며 기기 검증에 쓴 명령이 아니다. 리눅스 PC에 `playerctl`과 Spotify 데스크톱 앱이 있어야 한다.
+
+```bash
+toss-connector command add "My song" -- playerctl -p spotify open spotify:track:<트랙 ID>
+toss-connector allow command.run
+```
+
+그다음 덱에서 `ADD CARD` → 카드 긁기 → `My song`을 누른다. 등록 명령은 셸 커맨드라면 무엇이든 되므로(명령 버튼과 같다) 앱 실행, 스크립트 실행 등 다른 동작에도 같은 방법을 쓴다.
+
+**시험용 옵션**: `tossd --sp-probe <초>`는 데몬을 띄우지 않고 SP에 연결해 펌웨어 버전을 출력한 뒤, 주어진 시간(생략하면 60초) 동안 읽힌 카드를 출력하고 끝난다. 마그네틱 카드는 트랙별 길이만 출력한다(트랙 내용은 출력하지 않는다). 비접촉 카드는 슬롯 `Mifare`, `Felica`, `SCCL0`을 번갈아 감지해, 카드가 있으면 슬롯별 폴링 반환 코드와 활성화 응답 전체를 16진수로 출력한다. **이 출력에는 카드 ID(UID, IDm)가 그대로 들어 있다.** 같은 포트를 데몬의 카드 리더도 열고 있으므로, 데몬을 멈추고 실행해야 한다. 어느 쪽도 포트를 독점해 열지 않으므로 데몬이 돌고 있으면 두 프로세스의 요청과 응답이 한 포트에서 섞여 서로 방해한다.
+
+```bash
+src/scripts/tf-ssh.sh 'rc-service tossd stop; tossd --sp-probe 60; rc-service tossd start'
+```
+
+- 관련 코드: 데몬 `cards/mod.rs`(작업 스레드, 등록·실행, 해시, `cards.json`), `cards/sp.rs`(SP 시리얼 프로토콜), `state.rs`(`card_cmd`, 절전 전환을 카드 리더에 알림), UI `shell/CardsPage`, `shell/CardAddPage`, `shell/CardNotice`, `shell/SettingsPanel`(등록 화면에 들어가고 나갈 때 `card_learn`), 장치 트리 `uart3`과 gpio-hog([02-progress.md](02-progress.md) 2.10절 "디바이스 트리"), udev 규칙 `src/app/rootfs/etc/udev/rules.d/70-toss-card-reader.rules`(`ttyS3`을 `tossd` 그룹에 읽기·쓰기로 연다).
+
 ### 데몬–UI 통신 프로토콜
 
 두 프로세스는 WebSocket(`ws://127.0.0.1:7878`)으로 JSON 텍스트 메시지를 주고받는다. 스펙 정본은 `src/app/tossd/src/ui_proto.rs` 상단에 있다. 데몬은 상태가 **변경될 때만** 푸시하며, 새로 접속한 UI 클라이언트에는 현재 전체 스냅샷을 보낸다.
@@ -800,10 +860,12 @@ PC에서 소리를 내는 앱마다 스트립 하나를 두고 음량, 음소거
 | 데몬 → UI | `audio` | 호스트의 음량 믹서 상태(호스트 ID → 출력 장치·앱 목록). 변경 시 전체 전송 |
 | 데몬 → UI | `audio_levels` | 음량 레벨(호스트 ID → 앱·출력 장치별 0~1). **배치된 음량 믹서가 가리키는 호스트만** 약 0.1초마다 변경 시 전송 |
 | 데몬 → UI | `state` | 시스템 상태: 호스트명(`host`), IP(`ip`), USB·유선·무선 링크 상태(`links`), 인터페이스별 IP·MAC·속도(`net`). 변경 시만 전송 (온도, 로드, 메모리 등 리소스 수치는 `meters`·`meter_values`로 전달) |
-| 데몬 → UI | `device` | 덱 하드웨어 제어 상태: 화면 밝기와 범위, 전원/절전 가능 여부(`can_power`), SSH 활성 여부(`ssh`) 및 제어 가능 여부(`can_ssh`). 변경 시만 전송 |
+| 데몬 → UI | `device` | 덱 하드웨어 제어 상태: 화면 밝기와 범위, 전원/절전 가능 여부(`can_power`), SSH 활성 여부(`ssh`) 및 제어 가능 여부(`can_ssh`), 화면 테마(`look`), 자동 절전 여부(`auto_sleep`). 변경 시만 전송 |
 | UI → 데몬 | `ssh` | 덱 SSH 활성화/비활성화 요청(`on`). 실제 반영 결과는 `device`의 `ssh` 필드로 회신 |
 | UI → 데몬 | `brightness` | 화면 밝기 변경(`value`). `keep`이 true면 파일에 저장해 재부팅 후에도 유지(드래그 중엔 false, 릴리스 시 true) |
-| UI → 데몬 | `sleep` | 덱 절전 진입 요청. Wi-Fi 연결 상태에서만 진입 |
+| UI → 데몬 | `sleep` | 덱 절전 진입 요청. 화면이 꺼지고 UI가 종료된다. 전원 버튼이나 PC의 `wake`로 깨어난다 |
+| UI → 데몬 | `auto_sleep` | 연결된 PC가 없을 때의 자동 절전 켜기/끄기(`on`). 덱에 저장되며 결과는 `device`의 `auto_sleep`으로 회신 |
+| UI → 데몬 | `active` | 화면을 만지고 있음을 알림(자동 절전까지의 시간을 다시 센다). UI는 10초에 한 번만 보낸다. 다른 메시지도 같은 효과가 있다 |
 | UI → 데몬 | `power_off` | 덱 전원 종료 요청 |
 | 데몬 → UI | `wifi` | Wi-Fi 상태: 사용 가능 여부, 단계(`idle`·`connecting`·`connected`·`failed`), 연결 AP와 IP·주파수·보안·신호 세기, 스캔 중 여부, 실패 사유, 스캔된 AP 목록(SSID, 키, 신호, 보안 방식, 저장 여부). 변경 시만 전송 |
 | UI → 데몬 | `wifi_scan` | 주변 AP 재스캔 요청 |
@@ -815,6 +877,10 @@ PC에서 소리를 내는 앱마다 스트립 하나를 두고 음량, 음소거
 | 데몬 → UI | `icons` | 웹페이지 아이콘 버튼이 표시할 사이트 아이콘(주소 → `data:` URI). 가져오지 못한 주소는 빠진다. 변경 시 전체 전송 |
 | 데몬 → UI | `spotify` | 덱이 직접 조회하는 Spotify 계정의 재생 상태: 승인 여부(`linked`), 마지막 조회 성공 여부(`live`), 재생 정보(`media`, 형식은 호스트의 것과 같음), 앨범 아트(`art`), 실패 사유(`error`), 재생 기기 이름(`device`), 좋아요 여부(`liked`), 대기열(`queue`), 기기 목록(`devices`), 앨범 대표 색(`color`). UI(`DaemonLink`)는 이것을 호스트와 같은 모양(`id: "@spotify"`)으로 바꿔 미디어 위젯에 넘긴다. 그 위젯의 액션은 `host: "@spotify"`로 보내며 덱이 처리한다 |
 | UI → 데몬 | `pair_start`, `pair_stop`, `pair_accept`, `pair_reject`, `host_forget` | 페어링 모드 시작·중지, 수락·거절, 페어링 삭제. `pair_accept`에는 화면에 표시된 검증 코드(`code`)를 함께 실어 보내며 현재 후보 코드와 다르면 무시한다(탭하는 순간 후보가 다른 PC로 바뀔 수 있는 경쟁 상태 방지). `pair_stop`과 `pair_reject`는 대기 중인 PC에 `rejected` 알림 전송 |
+| 데몬 → UI | `cards` | 카드 리더 상태: 리더 연결 여부(`ready`)와 실패 사유(`error`), 등록된 카드(`cards`: `id`, `kind`, `name`, `hint`, `host`, `command`), 등록 대기 여부(`learning`), 대기 중에 읽힌 카드(`found`: `id`, `kind`, `hint`. 없으면 `null`), 마지막으로 실행한 카드(`last`)와 그 순번(`last_seq`. 바뀌면 화면이 알림을 띄운다). 변경 시 전체 전송 |
+| UI → 데몬 | `card_learn` | 카드 등록 대기 시작·중지(`on`). 대기 중에 읽힌 카드는 실행하지 않고 `cards.found`로 알린다. UI는 등록 화면에 들어갈 때 켜고 나갈 때 끈다 |
+| UI → 데몬 | `card_save` | 카드 등록(`id`, `name`, `hint`, `host`, `command`. `kind`는 생략 가능하며 데몬이 ID로 정한다). 같은 ID면 교체한다. 저장하면 등록 대기가 끝난다 |
+| UI → 데몬 | `card_forget` | 등록된 카드 삭제(`id`) |
 
 호스트(PC) 측 프로토콜은 [04-host-link.md](04-host-link.md) 4.6절에 정리돼 있다.
 
@@ -879,7 +945,7 @@ PC에서 소리를 내는 앱마다 스트립 하나를 두고 음량, 음소거
 - **UI는 컴파일이 필요 없다.** QML 파일을 그대로 기기에 올리면 Qt 런처가 해석해 실행한다. 기기 Qt 버전에 맞춰 C++ 크로스 컴파일 환경을 구축할 필요가 없다.
 - **데몬은 기기 라이브러리에 의존하지 않는다.** 단일 정적 바이너리라 Nix로 재현 가능하게 빌드하기 쉽다.
 - **UI 프로세스가 죽어도 상태가 유지된다.** 모든 상태는 데몬이 들고 있어 UI가 재실행돼 재접속하면 전체 상태를 다시 받는다. 반대로 데몬이 죽으면 UI는 안내 화면을 띄우고 자동 재접속을 시도한다(확인됨, 2초 간격 재시도). 이때 열려 있던 설정 패널, 확인 다이얼로그, 편집 모드는 모두 닫힌다(위 "UI 구성" 참고).
-- **권한 분리가 깔끔하다.** UI는 비루트 `kiosk`, 데몬은 비루트 `tossd` 사용자로 실행한다. 시스템 제어가 필요한 작업만 데몬에 맡기고 최소한의 통로만 열었다(밝기는 sysfs 파일 그룹 권한, 절전·전원·SSH는 명령 4종만 받는 root 헬퍼 — 위 "화면 밝기, 절전, 전원 끄기").
+- **권한 분리가 깔끔하다.** UI는 비루트 `kiosk`, 데몬은 비루트 `tossd` 사용자로 실행한다. 시스템 제어가 필요한 작업만 데몬에 맡기고 최소한의 통로만 열었다(밝기는 sysfs 파일 그룹 권한, 절전·전원·SSH는 명령 5종만 받는 root 헬퍼 — 위 "화면 밝기, 절전, 전원 끄기").
 
 향후 UI 측에 네이티브 코드가 필요해지면(직접 파일 I/O나 WebSocket 외 통신 등) Rust 객체를 QML에 노출하는 CXX-Qt를 도입할 수 있다. IPC 프로토콜을 유지하는 한 데몬은 수정할 필요가 없다.
 
@@ -892,6 +958,7 @@ devshell에 Rust 툴체인(`rustc`, `cargo`, 타깃 musl std 포함)이 들어 �
 | 데몬 단위 테스트 (PC) | `cd src/app/tossd && cargo test` (38개: 레이아웃 규칙과 편집·저장, UI 접속, 호스트와 페어링, Wi-Fi, 밝기와 전원, SSH, 상태 버전과 리소스, 원자적 파일 저장) |
 | 리소스 미터 테스트·기기 수집 항목 조회 | `cd src/app/meter && cargo test` (4개), `cargo run --example show` |
 | 데몬 로컬 실행 (PC) | `cd src/app/tossd && cargo run` (PC `127.0.0.1:7878` 바인딩) |
+| 카드 리더 시험 (기기) | `tossd --sp-probe <초>`: 결제 보안 프로세서에 연결해 펌웨어 버전과 읽힌 카드(마그네틱은 트랙 길이만, NFC는 슬롯별 폴링 결과와 카드 ID가 든 활성화 응답)를 출력. 데몬과 같은 포트를 쓰므로 데몬을 멈추고 실행한다(3.16절 "카드 리더") |
 | 수정 사항 즉시 푸시 (플래싱 없음) | `src/scripts/app-push.sh ui`, `src/scripts/app-push.sh tossd`, 또는 `src/scripts/app-push.sh` (둘 다) |
 | 화면 캡처 | 3.7절 C |
 | 무인 화면 탭 | `src/scripts/tf-tap.sh <x> <y> …` (화면 픽셀 좌표. 터치 입력 장치에 이벤트 주입) |
@@ -953,10 +1020,12 @@ UI (`src/app/ui/`):
 | `SettingsPanel` | 설정 패널: 설정 하위 페이지 전환, 페어링 모드 활성/비활성, 삭제 확인 요청 |
 | `SettingsMain` | 설정 루트 페이지(목록) |
 | `SettingsSection`, `SettingsRow` | 설정 섹션 및 개별 행. 제목·설명, 우측 컨트롤, 진입 화살표(`chevron`) 배치 |
-| `SettingsList` | 설정 목록 컨테이너: 라벨·액션 버튼, 연한 패널 내 스크롤 목록, 빈 상태 안내. 목록 갱신 시에도 스크롤 위치와 누른 행 상태 유지 |
+| `SettingsList` | 설정 목록 컨테이너: 라벨·액션 버튼(`keyText`가 비어 있으면 버튼을 그리지 않음), 연한 패널 내 스크롤 목록, 빈 상태 안내. 목록 갱신 시에도 스크롤 위치와 누른 행 상태 유지 |
 | `WifiPage`, `WifiJoin` | Wi-Fi 화면: 연결 상태와 AP 목록, 개별 AP 접속/삭제 |
 | `DevicesPage`, `DevicePage`, `PairPage` | 기기 관리 화면: 페어링 PC 목록, 개별 PC 상세 정보/해제, 신규 페어링 |
 | `VaultPage` | 연동 서비스 상세 화면(설정의 INTEGRATIONS): 덱 금고 키 상태, 금고를 쓰도록 허용한 PC와 해제, 키 삭제 |
+| `CardsPage`, `CardAddPage` | 카드 화면(설정의 CARDS): 등록한 카드 목록과 삭제 요청, 카드 등록(읽힌 카드에 연결할 PC 명령 선택) |
+| `CardNotice` | 등록한 카드를 인식했을 때 화면 가운데에 잠깐 띄우는 알림(`cards.last_seq`가 바뀔 때) |
 | `KeyValueRows` | 디스플레이 내부 Key-Value 표 (정보 시트, 페어링 화면의 PC 실행 커맨드) |
 | `AddPanel`, `AddOption` | 위젯 추가 시트(앱 → 위젯 종류 → 설정) 및 설정 항목 선택 컴포넌트 |
 | `Dialog` | 중앙 모달 다이얼로그 베이스: 배경 딤머와 카드(`Dialog.Card`) |
@@ -990,7 +1059,7 @@ UI (`src/app/ui/`):
 |---|---|---|
 | `ui_proto.rs` | UI와 주고받는 IPC 메시지 정의. 스펙 설명이 파일 상단에 있음 | 새 데이터 교환 필요 시 메시지 추가 |
 | `server.rs` | UI WebSocket 서버: UI 요청을 각 모듈로 디스패치하고(`handle`), 변경된 상태를 푸시(`push`) | UI 신규 요청 처리 추가 시 `handle` 확장 |
-| `state.rs` | 모든 UI 클라이언트가 공유하는 상태(`Shared`). 필드별 버전 번호(`Versioned`)로 변경분만 차등 전송. 백그라운드 수집 루프(시스템 상태, 덱 리소스, Wi-Fi, 호스트) 및 레이아웃 편집·슬립 등 다중 모듈 조율 | 앱 상태 및 백그라운드 태스크 추가 |
+| `state.rs` | 모든 UI 클라이언트가 공유하는 상태(`Shared`). 필드별 버전 번호(`Versioned`)로 변경분만 차등 전송. 백그라운드 수집 루프(시스템 상태, 덱 리소스, Wi-Fi, 호스트, 카드 리더) 및 레이아웃 편집·절전 전환(`set_asleep`) 등 다중 모듈 조율 | 앱 상태 및 백그라운드 태스크 추가 |
 | `layout/mod.rs` | 레이아웃 모델: 페이지, 랙, 위젯, 위젯 종류(`Kind`), 유효성 규칙(`Layout::check`), 기본 레이아웃(`default_layout`) | `Kind`에 새 종류 추가 |
 | `layout/catalog.rs` | 추가 가능한 위젯 카탈로그(`catalog`): 앱, 위젯 종류, 설정 스키마 | `catalog`에 항목 등록 |
 | `layout/edit.rs` | 레이아웃 편집 로직(`Edit`): 이동, 랙 크기·이름 변경, 추가, 삭제. UI가 보낸 설정을 카탈로그 기준으로 필터링·검증 | 수정 불필요 |
@@ -1004,7 +1073,10 @@ UI (`src/app/ui/`):
 | `icons.rs` | 웹페이지 아이콘 버튼의 사이트 아이콘 가져오기(큰 것부터 시도)와 `icons/` 보관 | 수정 불필요 |
 | `spotify.rs` | Spotify 계정 조회와 재생 제어(Spotify Web API. 토큰은 덱 금고에서 얻음). Spotify 미디어 위젯이 배치에 있을 때만 조회 | 수정 불필요 |
 | `sys.rs` | 시스템 상태 수집(상단바 및 정보 시트용: 호스트명, IP, 인터페이스 링크 상태). 리소스 사용량은 `src/app/meter`(PC 공용 크레이트)가 측정하며 `state.rs`가 1초마다 호출 | 수정 불필요 |
-| `device.rs` | 덱 하드웨어 제어: 화면 밝기, 절전, 전원 종료, SSH 토글 | 수정 불필요 |
+| `device.rs` | 덱 하드웨어 제어: 화면 밝기, 절전 진입·해제(헬퍼에 `standby on`/`off` 전달), 전원 종료, SSH 토글, 화면 테마와 자동 절전 설정 저장 | 수정 불필요 |
+| `standby.rs` | 절전: 전원 버튼(`gpio-keys`) 감시, 연결된 PC가 없을 때의 자동 절전 판단. 화면을 끄는 일은 헬퍼(`toss-helper`)가 한다 | 수정 불필요 |
+| `cards/mod.rs` | 카드 리더: 리더 작업 스레드(연결과 재시도, 마그네틱·NFC 확인 주기), 등록 대기와 저장·삭제, 마그네틱 카드 ID 해시(덱별 솔트), `cards.json` 저장, 등록된 카드를 인식하면 `command.run` 요청. 시험용 `probe`(`--sp-probe`) | 수정 불필요 |
+| `cards/sp.rs` | 결제 보안 프로세서(SP)와의 시리얼 통신: 핸드셰이크, 프레임과 체크섬, 깨우기, 마그네틱 읽기, NFC 감지(FeliCa 다음 ISO14443-A)·활성화·해제. 프로토콜 요약이 파일 머리에 있다 | 수정 불필요 |
 | `wifi.rs` | Wi-Fi 상태 및 접속 관리 (`wpa_supplicant` 제어 소켓 연동) | 수정 불필요 |
 | `persist.rs` | 원자적 파일 저장(임시 파일 쓰기 + fsync + rename) 및 손상 파일 `.bad` 격리 | 수정 불필요 |
 | `main.rs` | CLI 인자 파싱 및 데몬 진입점 | 수정 불필요 |
@@ -1136,7 +1208,7 @@ CompositeWidget {
 | 리소스 미터 추가 | 덱: 편집 모드의 `+` → `Resource monitor` → 크기 선택 → 대상(`This deck` 또는 PC)과 메트릭 선택(선택한 순서대로 배치) → 헤더의 `ADD`. PC를 대상으로 하려면 해당 PC에서 `resource.info` 권한이 허용돼 있어야 한다(기본값은 켜짐) |
 | 스위치와 노브 사용 | PC: 웹 콘솔의 "명령 → + 추가", 또는 `toss-connector command add-switch`·`add-stepped`·`add-linear`로 등록(사용법과 예시는 [04-host-link.md](04-host-link.md) 4.6절 "명령"), `toss-connector command set`·`state`로 PC에서 먼저 테스트한다. 덱: 랙 빈 슬롯의 `+` → `Command` → `Switch`, `Stepped knob`, `Linear knob`. 스위치는 탭하고, 단계 노브는 탭하거나(다음 단계) 드래그하고, 연속 노브는 드래그한다(오른쪽·위쪽이 증가 방향) |
 | 덱 SSH 켜고 끄기 | 덱: 설정 → `NETWORK` → `SSH`. 꺼 두면 재플래싱하거나 재부팅해도 꺼진 상태가 유지된다. 개발이나 플래싱 시에는 먼저 켠다 |
-| 덱 절전·웨이크업 | PC: `toss-connector sleep`, `toss-connector wake`. 덱: 설정 → `Sleep`. 웨이크업은 PC에서만 가능하며, 덱이 Wi-Fi에 연결돼 있어야 한다 |
+| 덱 절전·웨이크업 | 덱: 설정 → `Sleep`이나 전원 버튼으로 절전, 전원 버튼으로 깨움. PC: `toss-connector sleep`, `toss-connector wake`. 페어링된 PC가 하나도 연결돼 있지 않으면 30초 뒤 덱이 스스로 절전에 들어가고(설정 → `Sleep when no PC is connected`로 끔), PC에서 `toss-connector`가 실행되면 덱을 깨운다(`toss-connector wake-on-start off`로 끔) |
 
 - USB든 LAN이든 페어링해야 연결된다. 연결되면 미디어 제어 위젯에 PC에서 재생 중인 곡과 앨범 아트가 표시되고 버튼으로 제어한다.
 - PC는 덱별로 허용한 액션만 실행한다. 재생 정보, 재생 제어, 리소스 사용량은 기본으로 켜져 있고, 명령 실행은 꺼져 있다. 권한은 웹 콘솔이나 CLI로 변경하며, NixOS에서는 설정에 선언해 고정할 수도 있다.

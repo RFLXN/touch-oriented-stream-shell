@@ -17,7 +17,7 @@
 //!   session   단일 덱 연결 세션 처리
 //!   link      단일 주소 TCP 접속 및 hello 핸드셰이크
 //!   pairing   페어링 흐름(CLI와 웹 콘솔 공용)
-//!   standby   덱 절전 및 WoWLAN 깨우기
+//!   standby   덱 절전과 깨우기, 실행할 때 덱을 깨울지 판단
 //!   cli       단발성 CLI 서브커맨드 처리
 //!   console   웹 콘솔 및 HTTP API 서버
 //!   store     설정 디렉터리 관리(키 쌍, 페어링 목록).  jsonfile  안전한 JSON 읽기/쓰기
@@ -92,8 +92,10 @@ const USAGE: &str = "사용법:
                                  예: toss-connector console allow https://example.github.io (해당 페이지 코드를 신뢰하는 경우에만)
   toss-connector console list         허용된 출처 목록 출력
   toss-connector console port <번호>  콘솔 포트 변경 (기본 7880, 데몬 재시작 필요)
-  toss-connector sleep [덱]           덱 절전 전환 (Wi-Fi 연결 시에만 가능. 절전 후 Wi-Fi로만 깨우기 가능)
-  toss-connector wake [덱]            절전 중인 덱 깨우기 (Wi-Fi 매직 패킷 전송. 같은 네트워크에 있어야 함)
+  toss-connector sleep [덱]           덱 절전 전환 (화면과 터치를 끔. 덱의 전원 버튼이나 toss-connector wake로 깨움)
+  toss-connector wake [덱]            절전 중인 덱 깨우기
+  toss-connector wake-on-start [on|off]
+                                 실행할 때(그리고 PC가 절전에서 돌아왔을 때) 덱을 깨울지 조회·설정 (기본 켬)
   toss-connector discord              Discord 연동 상태 조회 (키는 덱에 보관되며 이 PC에는 남지 않음)
   toss-connector discord set          Discord 앱 키(Client ID, Client Secret, Redirect URI)를 입력받아 덱에 저장
   toss-connector discord link         Discord 앱에서 승인을 받아 덱이 토큰을 발급받게 함 (처음 한 번)
@@ -107,13 +109,15 @@ const USAGE: &str = "사용법:
                                  이 PC가 처음 덱 금고를 쓰면 덱 화면에서 허용 여부를 묻습니다.
 옵션:
   --config <디렉터리>            키와 설정 파일을 저장할 경로 (기본: 사용자 설정 디렉터리)
-  --no-console                   웹 콘솔 비활성화";
+  --no-console                   웹 콘솔 비활성화
+  --no-wake                      실행할 때 덱을 깨우지 않음 (wake-on-start 설정보다 우선)";
 
 fn main() {
     let mut command = String::new();
     let mut deck_addr: Option<String> = None;
     let mut config: Option<PathBuf> = None;
     let mut no_console = false;
+    let mut no_wake = false;
     let mut rest: Vec<String> = Vec::new();
     let mut tail: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -127,6 +131,7 @@ fn main() {
             "--config" => config = Some(args.next().unwrap_or_else(|| usage("--config 뒤에 디렉터리 경로를 지정해야 합니다")).into()),
             other if command == "command" => rest.push(other.to_string()),
             "--no-console" => no_console = true,
+            "--no-wake" => no_wake = true,
             "--version" => {
                 println!("toss-connector {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -140,7 +145,7 @@ fn main() {
             other => rest.push(other.to_string()),
         }
     }
-    if let Some(why) = misplaced(&command, &rest, deck_addr.is_some(), !tail.is_empty(), no_console) {
+    if let Some(why) = misplaced(&command, &rest, deck_addr.is_some(), !tail.is_empty(), no_console || no_wake) {
         usage(&why);
     }
 
@@ -149,12 +154,13 @@ fn main() {
     }
     let store = Store::open(config).unwrap_or_else(|e| fail(&format!("설정 디렉터리를 열 수 없습니다: {e}")));
     match command.as_str() {
-        "" => daemon::run(&store, !no_console),
+        "" => daemon::run(&store, !no_console, !no_wake),
         "pair" => cli::pair(&store, deck_addr.as_deref().unwrap_or(USB_DECK_ADDR)),
         "list" => cli::list(&store),
         "forget" => cli::forget(&store, rest.first()),
         "sleep" => cli::sleep(&store, rest.first()),
         "wake" => cli::wake(&store, rest.first()),
+        "wake-on-start" => cli::wake_on_start(&store, rest.first()),
         "trust" => cli::trust(&store, rest.first()),
         "allow" | "deny" => cli::set_trust(&store, &rest, command == "allow"),
         "command" => cli::command(&store.commands(), store.dir(), &rest, &tail),
@@ -173,20 +179,20 @@ fn main() {
 
 /// 해당 명령에서 허용하지 않는 옵션이나 여분의 인자가 있는지 검사한다.
 /// 남는 인자를 조용히 무시하면 의도와 다르게 동작할 수 있기 때문(`pair 10.0.0.7`이 해당 IP가 아닌 USB 기본 주소로 연결되는 등).
-fn misplaced(command: &str, rest: &[String], deck: bool, tail: bool, no_console: bool) -> Option<String> {
+fn misplaced(command: &str, rest: &[String], deck: bool, tail: bool, daemon_only: bool) -> Option<String> {
     let first = rest.first().map(String::as_str);
     if deck && command != "pair" {
         return Some("--deck은 pair 명령에서만 사용할 수 있습니다".to_string());
     }
-    if no_console && !command.is_empty() {
-        return Some("--no-console은 데몬 실행 시에만 사용할 수 있습니다".to_string());
+    if daemon_only && !command.is_empty() {
+        return Some("--no-console과 --no-wake는 데몬 실행 시에만 사용할 수 있습니다".to_string());
     }
     if tail && !(command == "command" && first == Some("add")) {
         return Some("'--' 뒤 커맨드 지정은 command add에서만 사용할 수 있습니다".to_string());
     }
     let most = match (command, first) {
         ("pair" | "list", _) => 0,
-        ("forget" | "sleep" | "wake" | "trust" | "discord" | "spotify" | "audio", _) => 1,
+        ("forget" | "sleep" | "wake" | "wake-on-start" | "trust" | "discord" | "spotify" | "audio", _) => 1,
         ("managed", Some("check")) => 2,
         ("managed", _) => 1,
         ("console", Some("allow" | "deny" | "port")) => 2,
