@@ -204,7 +204,7 @@ function deckBox(d) {
 
 function drawDecks() {
   const wake = state.settings.wake_on_start;
-  100 65534 65534 100 65534 65534"decks").replaceChildren(...state.decks.map(deckBox),
+  $("decks").replaceChildren(...state.decks.map(deckBox),
     h("div", { class: "box" },
       h("div", { class: "row" },
         h("div", { class: "text" },
