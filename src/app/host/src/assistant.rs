@@ -4,6 +4,9 @@
 //! 서버 프로토콜은 `src/server/assistant/toss_assistant.py` 머리 주석에 있다. 이 모듈은 `role: "console"`로 접속한다.
 //! 접속 설정은 설정 디렉터리의 `assistant.json`(`{"server": "ws://<서버>:7881", "token": "<공유 토큰>"}`, 소유자 전용 0600)에 둔다.
 //! 웹 콘솔에서 바꾸며(`POST /api/assistant/config`), 토큰은 저장만 하고 다시 보여 주지 않는다. 지금은 암호화하지 않은 `ws://`만 지원한다.
+//! 직접 넣은 설정이 없으면 페어링된 덱이 접속 직후 알려 주는 접속 정보(`DeckMsg::Assistant`, 덱의 `/etc/tossfront/assistant.json`)를 쓴다.
+//! 덱에서 받은 토큰은 파일에 쓰지 않고 메모리에만 두므로, 커넥터를 다시 띄우면 덱에 다시 붙을 때까지 기다린다. 직접 넣은 설정이 늘 우선하며,
+//! 서버 주소를 비워 저장하면 직접 넣은 설정을 지우고 덱에서 받은 정보로 돌아간다. 여러 덱이 서로 다른 정보를 주면 마지막에 받은 것을 쓴다.
 //!
 //! 어시스턴트 설정(추가 프롬프트, 프로바이더·모델·생각 깊이)은 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 똑같이 적용된다.
 //! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`custom_prompt`, `llm_config`), 서버가 알려 준 지금 값을 보여 준다.
@@ -43,8 +46,32 @@ struct Config {
     token: String,
 }
 
+impl Config {
+    fn complete(&self) -> bool {
+        !self.server.is_empty() && !self.token.is_empty()
+    }
+}
+
+/// 덱에서 받은 접속 정보와 그 덱의 이름
+#[derive(Clone, PartialEq)]
+struct FromDeck {
+    deck: String,
+    config: Config,
+}
+
+/// 지금 쓸 접속 설정과 출처("manual": 웹 콘솔에서 넣은 설정, "deck": 덱에서 받은 정보, "": 없음). 직접 넣은 설정이 우선한다.
+fn pick(manual: Config, deck: &Option<FromDeck>) -> (Config, &'static str) {
+    match deck {
+        _ if manual.complete() => (manual, "manual"),
+        Some(d) => (d.config.clone(), "deck"),
+        None => (Config::default(), ""),
+    }
+}
+
 #[derive(Default)]
 struct State {
+    /// 페어링된 덱이 알려 준 접속 정보(메모리에만 둔다)
+    from_deck: Option<FromDeck>,
     /// 상태가 바뀔 때마다 1씩 늘어난다(웹 콘솔의 롱 폴링 기준)
     version: u64,
     connected: bool,
@@ -102,9 +129,11 @@ impl Assistant {
 
     fn run(&self) {
         loop {
-            let generation = self.state.lock().unwrap().generation;
-            let cfg = load_config(&self.dir);
-            if cfg.server.is_empty() || cfg.token.is_empty() {
+            let (generation, cfg) = {
+                let s = self.state.lock().unwrap();
+                (s.generation, pick(load_config(&self.dir), &s.from_deck).0)
+            };
+            if !cfg.complete() {
                 self.update(|s| {
                     s.connected = false;
                     s.error.clear();
@@ -233,11 +262,16 @@ impl Assistant {
             Some(v) => self.changed.wait_timeout_while(s, wait, |s| s.version == v).unwrap().0,
             None => s,
         };
-        let cfg = load_config(&self.dir);
+        let manual = load_config(&self.dir);
+        let manual_server = manual.server.clone();
+        let (cfg, source) = pick(manual, &s.from_deck);
         json!({
             "version": s.version,
             "server": cfg.server,
-            "configured": !cfg.server.is_empty() && !cfg.token.is_empty(),
+            "configured": cfg.complete(),
+            "source": source,
+            "deck": s.from_deck.as_ref().map(|d| json!({ "name": d.deck, "server": d.config.server })),
+            "manual_server": manual_server,
             "connected": s.connected,
             "error": s.error,
             "llm": s.llm,
@@ -291,7 +325,35 @@ impl Assistant {
         self.send(llm_request(&llm, provider, model, effort)?)
     }
 
-    /// 접속 설정을 바꾼다. `token`이 None이면 저장된 토큰을 유지한다. 바꾸면 다시 접속한다.
+    /// 덱이 알려 준 접속 정보를 받는다(페어링된 덱의 세션이 부른다). 직접 넣은 설정이 없어 쓸 설정이 바뀌면 다시 접속한다.
+    pub fn from_deck(&self, deck: &str, server: &str, token: &str) {
+        let server = server.trim().trim_end_matches('/');
+        let token = token.trim();
+        let sane = |v: &str| v.len() <= 256 && v.chars().all(|c| c.is_ascii_graphic());
+        if !server.starts_with("ws://") || token.is_empty() || !sane(server) || !sane(token) {
+            return;
+        }
+        let next = FromDeck { deck: deck.to_string(), config: Config { server: server.to_string(), token: token.to_string() } };
+        let mut s = self.state.lock().unwrap();
+        if s.from_deck.as_ref() == Some(&next) {
+            return;
+        }
+        let manual = load_config(&self.dir);
+        let before = pick(manual.clone(), &s.from_deck).0;
+        s.from_deck = Some(next);
+        if pick(manual, &s.from_deck).0 != before {
+            s.generation += 1;
+            s.messages.clear();
+            s.reply = None;
+            s.error.clear();
+        }
+        s.version += 1;
+        self.changed.notify_all();
+        eprintln!("어시스턴트 서버 접속 정보를 덱 {deck}에서 받았습니다: {server}");
+    }
+
+    /// 접속 설정을 바꾼다. `token`이 None이면 저장된 토큰을 유지한다. 서버 주소가 비어 있으면 토큰도 지워 덱에서 받은 정보를 쓴다.
+    /// 바꾸면 다시 접속한다.
     pub fn configure(&self, server: &str, token: Option<&str>) -> Result<(), String> {
         let server = server.trim().trim_end_matches('/').to_string();
         if !server.is_empty() && !server.starts_with("ws://") {
@@ -299,7 +361,9 @@ impl Assistant {
         }
         crate::jsonfile::edit(&config_path(&self.dir), |cfg: &mut Config| -> std::io::Result<()> {
             cfg.server = server.clone();
-            if let Some(t) = token {
+            if server.is_empty() {
+                cfg.token.clear();
+            } else if let Some(t) = token {
                 cfg.token = t.trim().to_string();
             }
             Ok(())
@@ -399,5 +463,57 @@ mod tests {
         assert_eq!(custom_prompt_request("").unwrap()["text"], "");
         assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT)).is_ok());
         assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT + 1)).is_err());
+    }
+
+    fn assistant(name: &str) -> Assistant {
+        let dir = std::env::temp_dir().join(format!("toss-connector-test-assistant-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Assistant { dir, state: Mutex::new(State::default()), changed: Condvar::new() }
+    }
+
+    fn generation(a: &Assistant) -> u64 {
+        a.state.lock().unwrap().generation
+    }
+
+    #[test]
+    fn typed_settings_win_over_what_a_deck_tells() {
+        let deck = Some(FromDeck { deck: "desk".into(), config: Config { server: "ws://a:7881".into(), token: "t1".into() } });
+        let typed = Config { server: "ws://b:7881".into(), token: "t2".into() };
+        let (got, from) = pick(typed, &deck);
+        assert_eq!((got.server.as_str(), from), ("ws://b:7881", "manual"));
+        let half = Config { server: "ws://b:7881".into(), token: String::new() };
+        assert_eq!(pick(half, &deck).1, "deck");
+        assert!(!pick(Config::default(), &None).0.complete());
+        assert_eq!(pick(Config::default(), &None).1, "");
+    }
+
+    #[test]
+    fn a_deck_sets_the_connection_only_when_nothing_is_typed() {
+        let a = assistant("deck");
+        a.from_deck("desk", "ws://10.0.0.2:7881/", "t1");
+        assert_eq!(generation(&a), 1);
+        assert_eq!(a.snapshot(None, Duration::ZERO)["source"], "deck");
+        assert_eq!(a.snapshot(None, Duration::ZERO)["server"], "ws://10.0.0.2:7881");
+        a.from_deck("desk", "ws://10.0.0.2:7881", "t1");
+        assert_eq!(generation(&a), 1, "같은 정보를 다시 받으면 다시 접속하지 않는다");
+        a.from_deck("desk", "http://10.0.0.2:7881", "t1");
+        a.from_deck("desk", "ws://10.0.0.2:7881", "a b");
+        assert_eq!(generation(&a), 1, "잘못된 정보는 버린다");
+
+        a.configure("ws://10.0.0.9:7881", Some("typed")).unwrap();
+        assert_eq!(a.snapshot(None, Duration::ZERO)["source"], "manual");
+        let before = generation(&a);
+        a.from_deck("desk", "ws://10.0.0.3:7881", "t2");
+        assert_eq!(generation(&a), before, "직접 넣은 설정을 쓰는 동안 덱 정보가 바뀌어도 다시 접속하지 않는다");
+        let snap = a.snapshot(None, Duration::ZERO);
+        assert_eq!(snap["server"], "ws://10.0.0.9:7881");
+        assert_eq!(snap["deck"]["server"], "ws://10.0.0.3:7881");
+        assert!(!snap.to_string().contains("typed") && !snap.to_string().contains("t2"), "토큰은 상태에 나오지 않는다");
+
+        a.configure("", None).unwrap();
+        let snap = a.snapshot(None, Duration::ZERO);
+        assert_eq!((snap["source"].as_str(), snap["server"].as_str(), snap["manual_server"].as_str()), (Some("deck"), Some("ws://10.0.0.3:7881"), Some("")));
+        assert_eq!(load_config(&a.dir).token, "", "주소를 비우면 저장된 토큰도 지운다");
     }
 }

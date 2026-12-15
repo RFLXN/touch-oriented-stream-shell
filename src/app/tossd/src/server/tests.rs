@@ -121,9 +121,9 @@ impl Host {
         }
     }
 
-    /// 덱이 보낸 다음 메시지(`Ping`, `Watch`, `VaultState`, `Standby`는 건너뜀)
+    /// 덱이 보낸 다음 메시지(`Ping`, `Watch`, `VaultState`, `Standby`, `Assistant`는 건너뜀)
     fn next(&mut self) -> DeckMsg {
-        self.next_that(|m| (!matches!(m, DeckMsg::Ping | DeckMsg::Watch { .. } | DeckMsg::VaultState { .. } | DeckMsg::Standby { .. })).then_some(m))
+        self.next_that(|m| (!matches!(m, DeckMsg::Ping | DeckMsg::Watch { .. } | DeckMsg::VaultState { .. } | DeckMsg::Standby { .. } | DeckMsg::Assistant { .. })).then_some(m))
     }
 
     fn next_watch(&mut self) -> Vec<String> {
@@ -477,5 +477,48 @@ fn the_vault_asks_the_screen_and_tells_both_sides() {
     next_when(&mut ui, "vault", |v| v["asking"].is_object());
     host.conn.shutdown();
     next_when(&mut ui, "vault", |v| v["asking"].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 페어링된 호스트는 접속 직후 덱의 어시스턴트 서버 접속 정보를 받고, 페어링되지 않은 호스트는 받지 못한다.
+#[test]
+fn only_paired_hosts_learn_the_assistant_server() {
+    let config = std::env::temp_dir().join(format!("tossd-test-assistant-{}.json", std::process::id()));
+    std::fs::write(&config, r#"{"server": "ws://10.0.0.2:7881", "token": "shared-secret", "rotation": "cw"}"#).unwrap();
+    std::env::set_var("TOSS_ASSISTANT_CONFIG", &config);
+    let (host_addr, dir) = host_side("assistant");
+    let url = start(layout::Store::default(), Some((host_addr, dir.clone())));
+    let mut ui = connect(&url);
+    let (me, stranger) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let everything = |host: &mut Host| {
+        let mut got = Vec::new();
+        while let Ok(Some(m)) = host.conn.recv::<DeckMsg>(&mut host.reader) {
+            got.push(m);
+        }
+        got
+    };
+
+    let mut host = Host::attach(host_addr, &stranger, hello(false));
+    assert_eq!(host.status(), "denied");
+    assert!(!everything(&mut host).iter().any(|m| matches!(m, DeckMsg::Assistant { .. })), "페어링되지 않은 호스트가 접속 정보를 받음");
+
+    say(&mut ui, json!({ "type": "pair_start" }));
+    next_when(&mut ui, "hosts", |v| v["pairing"]["active"] == true);
+    let mut host = Host::attach(host_addr, &me, hello(true));
+    host.send(HostMsg::PairConfirm);
+    next_when(&mut ui, "hosts", |v| v["pairing"]["candidate"]["host_confirmed"] == true);
+    say(&mut ui, json!({ "type": "pair_accept", "code": host.conn.code }));
+    assert_eq!(host.next(), DeckMsg::Paired);
+    let info = |host: &mut Host| host.next_that(|m| match m {
+        DeckMsg::Assistant { server, token } => Some((server, token)),
+        _ => None,
+    });
+    assert_eq!(info(&mut host), ("ws://10.0.0.2:7881".to_string(), "shared-secret".to_string()));
+    host.conn.shutdown();
+
+    let mut again = Host::attach(host_addr, &me, hello(false));
+    assert_eq!(again.status(), "paired");
+    assert_eq!(info(&mut again).0, "ws://10.0.0.2:7881");
+    let _ = std::fs::remove_file(&config);
     let _ = std::fs::remove_dir_all(&dir);
 }

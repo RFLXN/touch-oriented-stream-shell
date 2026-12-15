@@ -1145,7 +1145,7 @@ src/scripts/tf-ssh.sh 'echo "env QT_QPA_PLATFORM=wayland /usr/lib/qt6/bin/qmlsce
 - 신뢰도 50 이상이면 바로 얼굴로 본다. 20~49는 직전 위치 근처일 때만 인정해, 낮은 신뢰도의 오검출이 시선을 끌지 않게 한다.
 - 덱에서 시험했을 때는 검출되는 거리와 각도가 좁았다. 덱이 비스듬히 위를 보고 있어 천장 조명을 등진 얼굴이 어둡게 찍히고, 어두운 방에서는 게인이 최대(16배)에 걸렸다. 이것이 원격 모드를 만든 이유다.
 
-**원격 모드의 설정**: 덱에 `/etc/tossfront/assistant.json`이 있으면 원격 모드를 쓴다. 서버 주소와 토큰은 기기마다 다른 값이라 저장소에 넣지 않고, git에서 제외된 `local/device/rootfs/etc/tossfront/assistant.json`에 두면 `make-userdata.sh`가 userdata 이미지에 합친다([02-progress.md](02-progress.md) 2.9절). 시험할 때는 환경 변수 `TOSS_ASSISTANT_CONFIG`로 다른 파일을 가리킬 수 있다.
+**원격 모드의 설정**: 덱에 `/etc/tossfront/assistant.json`이 있으면 원격 모드를 쓴다. 서버 주소와 토큰은 기기마다 다른 값이라 저장소에 넣지 않고, git에서 제외된 `local/device/rootfs/etc/tossfront/assistant.json`에 두면 `make-userdata.sh`가 userdata 이미지에 합친다([02-progress.md](02-progress.md) 2.9절). 시험할 때는 환경 변수 `TOSS_ASSISTANT_CONFIG`로 다른 파일을 가리킬 수 있다. `tossd`도 같은 파일을 읽어 페어링된 PC의 커넥터에 접속 정보를 보내므로, PC의 대화창도 이 서버에 붙는다(아래 "어시스턴트 대화"의 "대화창").
 
 ```json
 { "server": "ws://<서버 주소>:7881", "token": "<공유 토큰>", "rotation": "cw" }
@@ -1524,7 +1524,7 @@ nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude
 - 서버에 올리는 순서(사용자가 서버에서 실행): Claude Code와 agy에 로그인한 계정을 `user`로 주고 두 프로바이더를 켠 뒤 `sudo nixos-rebuild switch`로 적용한다. 그 뒤 대화창에서 추가 프롬프트를 넣는다. 고정 사용자 없이 돌리려면 그 대신 `claude setup-token`으로 장기 토큰을 만들어 root 소유 0600 파일로 두고 `chat.claudeCode.tokenFile`에 준다(이때 `agy`는 쓸 수 없다).
 - 확인한 것: 위와 같은 설정이 평가되고, 모듈이 만든 LLM 설정 JSON이 기대한 모양(켠 프로바이더의 실행 파일과 `default`)인 것을 확인했다. 서버에 올리지는 않았다.
 
-**대화창**: PC의 `toss-connector` 웹 콘솔에 있는 "어시스턴트" 칸이다. "서버 설정"에 서버 주소(`ws://<서버 주소>:7881`)와 공유 토큰을 넣으면 커넥터가 서버에 대화창으로 접속한다. 상태 글에는 서버의 프로바이더, 모델, 생각 깊이와 기억한 사실 수가 나오고(서버가 `llm`을 보내면 바로 바뀐다), "대화 초기화"와 "기억 지우기" 버튼이 있다. 프로바이더, 모델, 생각 깊이와 추가 프롬프트를 바꾸는 화면은 아직 없다. 설정 파일(`assistant.json`), 화면 동작, 웹 콘솔 API(`/api/assistant`, `/api/assistant/forget` 등)는 [04-host-link.md](04-host-link.md) 4.10절 "어시스턴트 대화창"에 있다.
+**대화창**: PC의 `toss-connector` 웹 콘솔에 있는 "어시스턴트" 칸이다. 덱에 어시스턴트 서버 설정(`/etc/tossfront/assistant.json`)이 있으면 페어링된 커넥터가 덱에 연결될 때 그 주소와 토큰을 받아 서버에 대화창으로 접속하므로, PC에서 따로 넣을 것이 없다. 다른 서버를 쓰려면 "접속 설정"에 서버 주소(`ws://<서버 주소>:7881`)와 공유 토큰을 직접 넣는다(덱에서 받은 정보보다 우선한다). 상태 글에는 서버의 프로바이더, 모델, 생각 깊이와 기억한 사실 수가 나오고(서버가 `llm`을 보내면 바로 바뀐다), "대화 초기화"와 "기억 지우기" 버튼이 있다. 프로바이더, 모델, 생각 깊이와 추가 프롬프트는 "어시스턴트 설정"에서 바꾼다. 설정 파일(`assistant.json`), 화면 동작, 웹 콘솔 API(`/api/assistant`, `/api/assistant/forget` 등)는 [04-host-link.md](04-host-link.md) 4.10절 "어시스턴트 대화창"에 있다.
 
 - **대화도 LAN에서 암호화 없이 오간다.** 대화창과 서버의 연결도 평문 WebSocket(`ws://`)이고 공유 토큰으로만 접속을 거른다. 커넥터는 아직 `wss://`를 지원하지 않는다. 대화 기록과 기억한 사실은 서버의 상태 폴더에 남는다.
 - 확인한 것: PC에서 직접 띄운 서버로 대화가 오갔고(위 측정값), 서버를 다시 띄워도 같은 대화를 이어 갔다. 커넥터는 `curl`로 설정 저장(0600), 접속 직후의 대화 기록 수신, `say`와 답의 흐름, 롱 폴링, 틀린 토큰과 `ws://`가 아닌 주소의 거절을 확인했다. 웹 콘솔 화면은 브라우저에서 보지 않았다. 모듈은 평가까지만 했고 홈서버에는 아직 올리지 않았다.

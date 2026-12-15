@@ -544,7 +544,7 @@ impl Session<'_> {
 
 /// 덱 연결 세션을 실행하고, 종료 시 끊김 사유를 반환한다.
 pub fn session(a: Attached, media: &mut Option<Box<dyn MediaControl>>, store: &Store) -> String {
-    let Attached { conn, mut reader, caps, .. } = a;
+    let Attached { conn, mut reader, caps, name: deck_name, .. } = a;
     let policy = Policy::load(store, &conn.remote);
     let (tx, rx) = mpsc::channel::<Wake>();
 
@@ -564,6 +564,12 @@ pub fn session(a: Attached, media: &mut Option<Box<dyn MediaControl>>, store: &S
                 Ok(Some(DeckMsg::Watch { metrics, audio })) => Wake::Watch(metrics.into_iter().filter(|m| m.len() <= 64).take(256).collect(), audio),
                 Ok(Some(DeckMsg::VaultReply { id, ok, error, data })) => Wake::VaultReply(id, if ok { Ok(data) } else { Err(error.chars().filter(|c| !c.is_control()).take(300).collect()) }),
                 Ok(Some(DeckMsg::VaultState { services })) => Wake::VaultState(services.into_iter().take(16).collect()),
+                Ok(Some(DeckMsg::Assistant { server, token })) => {
+                    if let Some(a) = crate::assistant::get() {
+                        a.from_deck(&deck_name, &server, &token);
+                    }
+                    continue;
+                }
                 Ok(Some(DeckMsg::Denied { reason })) => break explain(&reason).to_string(),
                 Ok(_) => continue,
                 Err(e) => break why_lost(&e),

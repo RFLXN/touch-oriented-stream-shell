@@ -19,6 +19,7 @@
 // 로그인을 마치면 Spotify가 이 콘솔의 `/spotify/callback`으로 돌아오고, 그 탭에 결과가 표시된다.
 // 명령 편집의 "Discord" 종류는 셸 커맨드 대신 Discord 동작(state.discord_actions)을 고른다. 실제 종류(스위치 등)는 동작이 정한다.
 // 어시스턴트 대화창은 /api/state와 따로 /api/assistant를 롱 폴링한다(받은 `version`을 다시 주면 바뀔 때까지 기다렸다가 답한다).
+// 어시스턴트 접속 정보는 직접 넣은 설정(`manual_server`)이 없으면 페어링된 덱에서 받은 값(`deck`)을 쓴다. 접속 설정 칸에는 직접 넣은 주소만 채운다.
 // 대화 기록은 다시 그리지 않고 새 줄만 덧붙이며, 만들고 있는 답은 맨 아래 한 줄을 고쳐 쓴다. 맨 아래를 보고 있을 때만 자동으로 내린다.
 // 어시스턴트 설정(프로바이더·모델·생각 깊이, 추가 프롬프트)은 서버에 저장된 값을 칸에 채워 두고, 사용자가 고치지 않은 칸만 서버 값을 따라 고쳐 쓴다.
 // 적용하면 서버의 답(설정 변경 알림이나 오류, 상태의 `settled`가 바뀜)이 올 때까지 칸을 잠근다. 고친 칸은 다른 대화창이 바꿔도 덮어쓰지 않는다.
@@ -532,12 +533,16 @@ function drawAssistant(a) {
   if (atBottom || !same) log.scrollTop = log.scrollHeight;
   const llm = (a.llm && a.llm.provider ? " · " + [a.llm.provider, a.llm.model, a.llm.effort].filter(Boolean).join(" ") : "") + " · 기억 " + (a.memory || 0) + "개";
   $("a-lamp").className = "lamp" + (a.connected ? " on" : a.configured ? " bad" : "");
-  $("a-status").textContent = !a.configured ? "어시스턴트 서버가 설정되지 않았습니다. 접속 설정에서 주소와 토큰을 입력하세요."
-    : a.connected ? "연결됨 · " + a.server + llm + (a.error ? " · " + a.error : "")
-    : "연결 안 됨 · " + a.server + (a.error ? " · " + a.error : "");
+  const from = a.source === "deck" && a.deck ? " (덱 " + a.deck.name + "에서 받음)" : "";
+  $("a-status").textContent = !a.configured ? "어시스턴트 서버 접속 정보가 없습니다. 어시스턴트 서버 설정이 있는 덱에 연결되면 자동으로 받으며, 접속 설정에서 직접 넣을 수도 있습니다."
+    : a.connected ? "연결됨 · " + a.server + from + llm + (a.error ? " · " + a.error : "")
+    : "연결 안 됨 · " + a.server + from + (a.error ? " · " + a.error : "");
+  $("a-deck-info").textContent = a.deck ? "덱 " + a.deck.name + "에서 받은 서버: " + a.deck.server + (a.source === "deck" ? " (지금 사용 중)" : " (직접 넣은 설정을 쓰는 중)")
+    : "아직 덱에서 받은 접속 정보가 없습니다.";
+  $("a-use-deck").disabled = !a.manual_server;
   if (!a.configured && $("a-config").hidden) {
     $("a-config").hidden = false;
-    $("a-server").value = a.server;
+    $("a-server").value = a.manual_server || "";
   }
   $("a-send").disabled = !a.connected || !!a.reply;
   $("a-reset").disabled = !a.connected || !!a.reply;
@@ -688,11 +693,19 @@ $("a-text").onkeydown = (e) => {
 $("a-settings").onclick = () => {
   const f = $("a-config");
   f.hidden = !f.hidden;
-  if (!f.hidden && assistant) $("a-server").value = assistant.server;
+  if (!f.hidden && assistant) $("a-server").value = assistant.manual_server || "";
+};
+$("a-use-deck").onclick = async () => {
+  if (await act("POST", "/api/assistant/config", { server: "", token: "" }, "직접 넣은 설정을 지웠습니다. 덱에서 받은 정보를 씁니다.")) {
+    $("a-server").value = "";
+    $("a-token").value = "";
+  }
 };
 $("a-config").onsubmit = async (e) => {
   e.preventDefault();
-  const saved = await act("POST", "/api/assistant/config", { server: $("a-server").value, token: $("a-token").value }, "저장했습니다. 서버에 다시 연결합니다.");
+  const server = $("a-server").value.trim();
+  const saved = await act("POST", "/api/assistant/config", { server, token: $("a-token").value },
+    server ? "저장했습니다. 서버에 다시 연결합니다." : "직접 넣은 설정을 지웠습니다. 덱에서 받은 정보를 씁니다.");
   if (saved) {
     $("a-token").value = "";
     $("a-config").hidden = true;

@@ -40,10 +40,11 @@
           <div class="text"><div class="note" id="a-status">확인 중...</div></div>
         </div>
         <form id="a-config" class="sub" hidden>
-          <p class="note">대화는 어시스턴트 서버(홈서버의 toss-assistant)가 맡고, 이 PC는 대화창을 보여 줍니다. 토큰은 서버의 토큰 파일과 같은 값입니다.</p>
-          <label class="field"><span>서버 주소</span><input id="a-server" type="text" spellcheck="false" placeholder="ws://<서버>:7881"></label>
-          <label class="field"><span>토큰 <i>(비워 두면 저장된 토큰 유지)</i></span><input id="a-token" type="password" spellcheck="false" autocomplete="off"></label>
-          <div class="actions"><button class="key accent">저장</button></div>
+          <p class="note">대화는 어시스턴트 서버(홈서버의 toss-assistant)가 맡고, 이 PC는 대화창을 보여 줍니다. 페어링된 덱에 어시스턴트 서버 설정이 있으면 덱에 연결될 때 접속 정보를 자동으로 받으므로 보통은 비워 두면 됩니다. 여기에 직접 넣은 설정은 덱에서 받은 정보보다 우선합니다.</p>
+          <p class="note" id="a-deck-info"></p>
+          <label class="field"><span>서버 주소 <i>(비워서 저장하면 덱에서 받은 정보 사용)</i></span><input id="a-server" type="text" spellcheck="false" placeholder="ws://<서버>:7881"></label>
+          <label class="field"><span>토큰 <i>(서버의 토큰 파일과 같은 값. 비워 두면 저장된 토큰 유지)</i></span><input id="a-token" type="password" spellcheck="false" autocomplete="off"></label>
+          <div class="actions"><button type="button" id="a-use-deck" class="key">덱 정보 사용</button><button class="key accent">저장</button></div>
         </form>
         <div id="a-prefs" class="sub" hidden>
           <p class="note">어시스턴트 설정은 이 PC가 아니라 어시스턴트 서버에 저장되며, 모든 대화창과 덱에 똑같이 적용됩니다.</p>

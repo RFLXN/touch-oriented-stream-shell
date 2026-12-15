@@ -4,6 +4,8 @@
 //! 호스트가 전달하는 문자열(이름, 권한, 명령 및 메트릭 목록, 음량 믹서의 장치와 앱)은 길이와 제어 문자를 정제·검증해 수신한다 — UI와 로그에 그대로 노출되기 때문이다.
 //! 금고 요청(`vault`)은 화면에서 허용 여부를 묻거나 토큰 주소에 요청하는 동안 오래 걸릴 수 있으므로 요청마다 별도 스레드에서 처리한다
 //! (그동안에도 다른 메시지는 계속 받는다). 연결이 끊기면 이 호스트가 화면에 띄운 질문을 거두어들인다.
+//! 페어링된 호스트에는 접속 직후 덱의 어시스턴트 서버 접속 정보(`/etc/tossfront/assistant.json`의 주소와 토큰)를 보내
+//! 호스트의 어시스턴트 대화창이 따로 설정하지 않아도 같은 서버에 붙게 한다. 미등록 키에는 보내지 않는다.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -114,6 +116,21 @@ fn clean_caps(caps: Vec<String>) -> Vec<String> {
 
 fn sane_command(c: &CommandInfo) -> bool {
     c.id.len() <= 64 && c.name.chars().count() <= 80 && c.kind.len() <= 16 && c.steps.len() <= 32 && c.steps.iter().all(|s| s.chars().count() <= 32) && [c.min, c.max, c.step].iter().all(|v| v.is_finite())
+}
+
+/// 어시스턴트 서버 설정 파일 경로. UI(`FaceTracker`, `AssistantLink`)와 같은 파일이며, 환경 변수 `TOSS_ASSISTANT_CONFIG`로 바꿀 수 있다.
+fn assistant_config_path() -> std::path::PathBuf {
+    std::env::var_os("TOSS_ASSISTANT_CONFIG").filter(|p| !p.is_empty()).map(Into::into).unwrap_or_else(|| "/etc/tossfront/assistant.json".into())
+}
+
+/// 페어링된 호스트에 보낼 어시스턴트 서버 접속 정보. 파일이 없거나 주소(`ws://`)와 토큰이 올바르지 않으면 None.
+fn assistant_msg(path: &std::path::Path) -> Option<DeckMsg> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let server = v["server"].as_str()?.trim().trim_end_matches('/');
+    let token = v["token"].as_str()?.trim();
+    let sane = |s: &str| s.len() <= 256 && s.chars().all(|c| c.is_ascii_graphic());
+    (server.starts_with("ws://") && server.len() > 5 && !token.is_empty() && sane(server) && sane(token))
+        .then(|| DeckMsg::Assistant { server: server.to_string(), token: token.to_string() })
 }
 
 fn sane_metric(m: &MetricInfo) -> bool {
@@ -260,6 +277,9 @@ impl Hosts {
         }
         eprintln!("host: 연결됨: {} ({})", peer.name, peer.via);
         let _ = conn.send(&DeckMsg::VaultState { services: self.vault.status_for(&peer.key) });
+        if let Some(msg) = assistant_msg(&assistant_config_path()) {
+            let _ = conn.send(&msg);
+        }
         let inflight = Arc::new(AtomicUsize::new(0));
 
         let ended = loop {
@@ -409,5 +429,34 @@ impl Hosts {
             eprintln!("host: 연결 종료: {}: {ended}", peer.name);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_file(name: &str, body: &str) -> Option<DeckMsg> {
+        let path = std::env::temp_dir().join(format!("tossd-assistant-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        let got = assistant_msg(&path);
+        let _ = std::fs::remove_file(&path);
+        got
+    }
+
+    #[test]
+    fn assistant_info_is_read_from_the_shared_config() {
+        let got = with_file("ok", r#"{"server": " ws://10.0.0.2:7881/ ", "token": "abc123", "rotation": "cw"}"#);
+        assert_eq!(got, Some(DeckMsg::Assistant { server: "ws://10.0.0.2:7881".into(), token: "abc123".into() }));
+    }
+
+    #[test]
+    fn broken_or_missing_assistant_info_is_not_sent() {
+        assert_eq!(assistant_msg(std::path::Path::new("/nonexistent/assistant.json")), None);
+        assert_eq!(with_file("notjson", "server=ws://x"), None);
+        assert_eq!(with_file("notoken", r#"{"server": "ws://10.0.0.2:7881"}"#), None);
+        assert_eq!(with_file("emptytoken", r#"{"server": "ws://10.0.0.2:7881", "token": " "}"#), None);
+        assert_eq!(with_file("http", r#"{"server": "http://10.0.0.2:7881", "token": "abc"}"#), None);
+        assert_eq!(with_file("space", r#"{"server": "ws://10.0.0.2:7881", "token": "a b"}"#), None);
     }
 }

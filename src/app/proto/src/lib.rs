@@ -187,6 +187,10 @@ pub enum DeckMsg {
     },
     /// 금고 상태(키 값은 포함하지 않음). 접속 직후와 상태가 바뀔 때마다 전체를 보낸다.
     VaultState { services: Vec<VaultService> },
+    /// 어시스턴트 서버 접속 정보: 덱의 `/etc/tossfront/assistant.json`에 있는 서버 주소(`ws://<서버>:7881`)와 공유 토큰.
+    /// 페어링된 호스트에만 접속 직후 한 번 보낸다(덱에 설정이 없으면 보내지 않는다). 호스트는 사용자가 직접 넣은 접속 설정이 없을 때
+    /// 이 값으로 어시스턴트 대화창을 연결하며, 받은 토큰은 메모리에만 둔다.
+    Assistant { server: String, token: String },
     Ping,
     #[serde(other)]
     Unknown,
