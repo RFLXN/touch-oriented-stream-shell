@@ -47,6 +47,7 @@
         };
         toss = {
           enable = true;
+          live2d = true;
         };
         splash = {
           enable = true;
@@ -64,6 +65,7 @@
           toss-connector = connectorFor sys;
         }
         // lib.optionalAttrs (sys == system) {
+          toss-assistant = pkgs.callPackage ./nix/toss-assistant.nix { };
           default = images;
           inherit images;
           inherit (images)
@@ -75,6 +77,7 @@
             boot
             recovery
             tossd
+            live2d
             ;
         }
       );
@@ -85,6 +88,12 @@
             sys:
             self.packages.${sys}.toss-connector
               or (throw "toss-connector: ${sys}용 패키지가 없습니다(지원: ${toString hostSystems}). programs.toss-connector.package로 직접 지정해 주세요");
+        };
+        toss-assistant = import ./nix/assistant-module.nix {
+          packageFor =
+            sys:
+            self.packages.${sys}.toss-assistant
+              or (throw "toss-assistant: ${sys}용 패키지가 없습니다(지원: ${system}). services.toss-assistant.package로 직접 지정해 주세요");
         };
         default = toss-connector;
       };

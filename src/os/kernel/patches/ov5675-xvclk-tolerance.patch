@@ -1,0 +1,18 @@
+OV5675: 기준 클럭(xvclk)이 19.2MHz에서 1% 안쪽이면 받아들인다.
+
+메인라인 드라이버는 레지스터 표가 19.2MHz 기준이라 정확히 19.2MHz가 아니면 거부한다.
+덱의 카메라 클럭 출력(RK3399 clk_cifout)은 CPLL 800MHz, GPLL 594MHz, NPLL 1000MHz, 24MHz를 1~32로 나누기만 해서
+19.2MHz를 정확히 만들 수 없고, 가장 가까운 값이 GPLL ÷ 31 = 19.16MHz(-0.2%)다.
+이 차이만큼 프레임 속도와 MIPI 속도가 0.2% 느려질 뿐이라 센서와 수신부(DPHY RX0) 모두 허용 범위 안이다.
+
+--- a/drivers/media/i2c/ov5675.c
++++ b/drivers/media/i2c/ov5675.c
+@@ -1188,7 +1188,7 @@
+ 				     PTR_ERR(ov5675->xvclk));
+ 
+ 	xvclk_rate = clk_get_rate(ov5675->xvclk);
+-	if (xvclk_rate != OV5675_XVCLK_19_2) {
++	if (abs((s64)xvclk_rate - OV5675_XVCLK_19_2) > OV5675_XVCLK_19_2 / 100) {
+ 		dev_err(dev, "external clock rate %u is unsupported",
+ 			xvclk_rate);
+ 		return -EINVAL;

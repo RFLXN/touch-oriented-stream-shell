@@ -62,9 +62,9 @@
    "sha256": "dd210b7f31755ec4d7d77f4db6d83946d672f1faac1f9c6971bdbf0fe2d796b4"
   },
   {
-   "file": "apk-tools-3.0.9-r0.apk",
+   "file": "apk-tools-3.0.12-r0.apk",
    "repo": "main",
-   "sha256": "eadfb8cbec502b47237e393e27ce720c3861c6780881c67976dffa7741969f85"
+   "sha256": "f0eb4e34d3aefa356430d8b2c15e6b77eb9c9d903e713d64a067af1d8448cd68"
   },
   {
    "file": "avahi-libs-0.9_rc4-r0.apk",
@@ -97,39 +97,39 @@
    "sha256": "f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64"
   },
   {
-   "file": "busybox-1.37.0-r31.apk",
+   "file": "busybox-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "18e3490a6f024004b2b13dd4b54bd50ccd82894938023b2d4eab389a4edcba70"
+   "sha256": "eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00"
   },
   {
-   "file": "busybox-binsh-1.37.0-r31.apk",
+   "file": "busybox-binsh-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "f3a1b2257cfa114ff20de05c665f380695385d589908bfc9af5768f39fef9ef5"
+   "sha256": "532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5"
   },
   {
-   "file": "busybox-extras-1.37.0-r31.apk",
+   "file": "busybox-extras-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "64a2c66f44f2218473f56dd63355d988c3da0bdae6384d6d94d32587328ccea3"
+   "sha256": "6639907b8f56df44fa49efae5f28bdccd51af63db3b8e829d14ae480901a23bb"
   },
   {
-   "file": "busybox-mdev-openrc-1.37.0-r31.apk",
+   "file": "busybox-mdev-openrc-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "cbac5f577d68f2a725cc5637f5e86fae5fb95fc8942f1dc6563429251042d05f"
+   "sha256": "11a029940fb61889d618cb81ad59e65d2b48113d6005dc20b5d681aebc517d6b"
   },
   {
-   "file": "busybox-openrc-1.37.0-r31.apk",
+   "file": "busybox-openrc-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "b86330d51848918dddf9da059817370b1e6d6284dae936aabccfb0ffd0643ea3"
+   "sha256": "1170ee0c9fa7a9ea73036646b5c523dd58e963a7db01e686ade46aa79109385c"
   },
   {
-   "file": "busybox-static-1.37.0-r31.apk",
+   "file": "busybox-static-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "965777e06b94bf11981d5f4ecdfcd577879f4b0dda544294d1dd3f72b217bc75"
+   "sha256": "677be92640c267bb276d96701dbda9c771fcfea7a08a8b7b43d3b2c67e520834"
   },
   {
-   "file": "busybox-suid-1.37.0-r31.apk",
+   "file": "busybox-suid-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "33b17093e4a43cb2d654462a5062cd6706472cf0d1fe534b01e083c18fd009ae"
+   "sha256": "cb98cffccf87b6b0b26abd97ad3cd9794f94e7ced2f2679d763dd053e3cc7414"
   },
   {
    "file": "c-ares-1.34.9-r0.apk",
@@ -152,24 +152,24 @@
    "sha256": "1dcf57dc8efda23fc610dbfb3a8fe5292f8d3515a243099e919b79868304b777"
   },
   {
-   "file": "dbus-1.16.2-r2.apk",
+   "file": "dbus-1.16.6-r0.apk",
    "repo": "main",
-   "sha256": "b98536633c8e7529895760a2062ead47d6f2c88bff077e49846c75559bc0ba27"
+   "sha256": "239074113448cb690835be08b5d1e8e55905da7e7433a14ff9174897be6d9470"
   },
   {
-   "file": "dbus-daemon-launch-helper-1.16.2-r2.apk",
+   "file": "dbus-daemon-launch-helper-1.16.6-r0.apk",
    "repo": "main",
-   "sha256": "79cc6c63cce2ad0b04e51835459005c6be6f782f6212a2dfd7aa0c13519155c7"
+   "sha256": "5b2ec040e4289a9bb7f5f1d0b180c646f356ab0ba43ac91bc378e1434b75a3a7"
   },
   {
-   "file": "dbus-libs-1.16.2-r2.apk",
+   "file": "dbus-libs-1.16.6-r0.apk",
    "repo": "main",
-   "sha256": "b09b297d622377f870da5f162563b2bb4926dda17dfb2c7b1c84c37b05e8e295"
+   "sha256": "d6d4b19b38f04f0f64be8fc8cf6c73e319063f2e7d47e243a877faf5105fcf29"
   },
   {
-   "file": "dbus-openrc-1.16.2-r2.apk",
+   "file": "dbus-openrc-1.16.6-r0.apk",
    "repo": "main",
-   "sha256": "db017cb4774937e2131da530e614c7447195202c6b977d01c16396d362d182c2"
+   "sha256": "67573ff2d54fa535bf8a28519db724d553155ea6fe4df81df9331bdbdcf58b72"
   },
   {
    "file": "dhcpcd-10.5.2-r1.apk",
@@ -292,9 +292,15 @@
    "sha256": "8f36a4b4b6c75574f2f51d62c3df27d23ec7054ae1cae97d54adad72e725e027"
   },
   {
-   "file": "glib-2.88.1-r1.apk",
+   "file": "gcc-15.2.0-r5.apk",
    "repo": "main",
-   "sha256": "0ae89191a79ea5d5a02515e41f29b62e5e0a0a80fb059804bbbacac2d77cce4e"
+   "sha256": "ff3fecfc32c9a1bed4a47a32ccfee6f6f575708258f912c218dce8ed0d892221",
+   "build": true
+  },
+  {
+   "file": "glib-2.88.4-r0.apk",
+   "repo": "main",
+   "sha256": "0605a48319f3cca14b3d026175fd7c41a28c854632cda48fc12d1a1318ab5919"
   },
   {
    "file": "gmp-6.3.0-r4.apk",
@@ -302,9 +308,9 @@
    "sha256": "4dab6e86b850fe1b5bc0cf2fac17efa4d7f648bea44f3d9019694cc1e1cb12b7"
   },
   {
-   "file": "gnutls-3.8.13-r0.apk",
+   "file": "gnutls-3.8.14-r0.apk",
    "repo": "main",
-   "sha256": "8678c104d4c08e7e41b5fcacdfdbffa208066bcb1c3f7f8b620e0a6bd22b3e40"
+   "sha256": "08b57e617c3e829736103d62178bf88d7abb5eb0e52e7e98dce65bacf87066a7"
   },
   {
    "file": "graphite2-1.3.14-r6.apk",
@@ -315,6 +321,11 @@
    "file": "grim-1.5.0-r0.apk",
    "repo": "community",
    "sha256": "8afd0565e5e42e91730f45ebb92d3e02c78ada0c4b465bf63a52e00ba05b9397"
+  },
+  {
+   "file": "gtest-1.17.0-r1.apk",
+   "repo": "main",
+   "sha256": "2ebd489e3dc26516791ed82c1d9aa682b5cd90aad3a8d14aa978214c623c6be3"
   },
   {
    "file": "harfbuzz-13.2.1-r0.apk",
@@ -377,9 +388,9 @@
    "sha256": "05c9e865ac443b8ff467c8e7c176ef323fac6c34f710410ef4f26c94478be7cd"
   },
   {
-   "file": "libapk-3.0.9-r0.apk",
+   "file": "libapk-3.0.12-r0.apk",
    "repo": "main",
-   "sha256": "5fdde40ea3ccc821e8efb8b114064aa1a46a95102e0238ce559e6b54aba1302d"
+   "sha256": "6f1f19fa2b9a46ebf0e5c172ddd9330da800c315b2003d7478a3bbc7ef8b9ea0"
   },
   {
    "file": "libb2-0.98.1-r3.apk",
@@ -402,6 +413,27 @@
    "sha256": "28cb76bb6d11d2a55c3061b5fcb2ab84996412a248b2c9fe52bb710d0a2a84e7"
   },
   {
+   "file": "libcamera-0.7.1-r1.apk",
+   "repo": "community",
+   "sha256": "892d1f6f01f7c2fc29cf56ec7db92f5d25432036dd741fcec37b86276582876d"
+  },
+  {
+   "file": "libcamera-dev-0.7.1-r1.apk",
+   "repo": "community",
+   "sha256": "e70a0e8968d74a21846b530ae1e1a10235d30b6923b4d3304c78deedd316302d",
+   "build": true
+  },
+  {
+   "file": "libcamera-ipa-0.7.1-r1.apk",
+   "repo": "community",
+   "sha256": "55af4387bee4ad276c4abaf13b1bd20284abda6342f05d056089d28fae4ac668"
+  },
+  {
+   "file": "libcamera-tools-0.7.1-r1.apk",
+   "repo": "community",
+   "sha256": "741b12204ee6b77aa83f4f328b379303d3471118c46e5fac2191aaa9f45da5f9"
+  },
+  {
    "file": "libcap2-2.78-r0.apk",
    "repo": "main",
    "sha256": "e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9"
@@ -412,9 +444,9 @@
    "sha256": "a75b5955ff57046e33fc2842cfe466dc77d8e68305d5c86c6646b38a069490a2"
   },
   {
-   "file": "libcrypto3-3.5.9-r0.apk",
+   "file": "libcrypto3-3.5.10-r0.apk",
    "repo": "main",
-   "sha256": "2676a2b0b6e23ea2edccf3ee982b9842a665d52603d047de3d0a185dc316d983"
+   "sha256": "98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2"
   },
   {
    "file": "libcurl-8.23.0-r0.apk",
@@ -452,19 +484,24 @@
    "sha256": "7e8f918dcdedbb817148ef46158d1093dac8856d58174d61b89679b06c57d347"
   },
   {
-   "file": "libexpat-2.10.0-r0.apk",
+   "file": "libevent-2.1.13-r0.apk",
    "repo": "main",
-   "sha256": "99144fe0b1bb9316a3bc30c38707996767806661f4a0456fcf4565ac92e79b0f"
+   "sha256": "7618eac5177ec3779fc2ed4ad4d533f5dfed2fc0aecf6c6274c9bf795f0e9991"
   },
   {
-   "file": "libffi-3.5.2-r1.apk",
+   "file": "libexpat-2.11.0-r0.apk",
    "repo": "main",
-   "sha256": "9a67280b0c7c62db658c2d4d32ed1199903bef859c32dd4245e1a7e35c89ab4b"
+   "sha256": "cf19455af9c5c9dcd3915294d299f743553855519431bba38577b8c4a23c4373"
   },
   {
-   "file": "libfontenc-1.1.9-r0.apk",
+   "file": "libffi-3.8.3-r0.apk",
    "repo": "main",
-   "sha256": "a0426b36ce7b2c8a8049daa01f47a765ec10b4cc336e0e8d14327e998e80fb89"
+   "sha256": "14553e261afcc113fef929b8bc18daa00b6e3291feec774e8503843068ebe3fd"
+  },
+  {
+   "file": "libfontenc-1.1.10-r0.apk",
+   "repo": "main",
+   "sha256": "6bb4dc07dbe726931072f4f9a35002e996df575c786ff259608eaea3b18074b6"
   },
   {
    "file": "libformw-6.6_p20260516-r0.apk",
@@ -475,6 +512,12 @@
    "file": "libgcc-15.2.0-r5.apk",
    "repo": "main",
    "sha256": "369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403"
+  },
+  {
+   "file": "libgcc-static-15.2.0-r5.apk",
+   "repo": "main",
+   "sha256": "2ec3dc4be953d842cc51193248367d86829ed699a1ed094fb5149b1b3fc62919",
+   "build": true
   },
   {
    "file": "libgomp-15.2.0-r5.apk",
@@ -515,6 +558,12 @@
    "file": "libjpeg-turbo-3.1.3-r0.apk",
    "repo": "main",
    "sha256": "0e82bb8d0abad143d9a84ee32152707e5a71176bd803b070b6179e85e11bf2be"
+  },
+  {
+   "file": "libjpeg-turbo-dev-3.1.3-r0.apk",
+   "repo": "main",
+   "sha256": "243111283437044b8d57782690334d865fe9b621fae51d97f8d341311c83d7b5",
+   "build": true
   },
   {
    "file": "libliftoff-0.5.0-r0.apk",
@@ -567,6 +616,11 @@
    "sha256": "645e2618496df0907003964b5c6ca4d16494675607e64b9f1f3ad73d4f448ad6"
   },
   {
+   "file": "libpisp-1.5.0-r0.apk",
+   "repo": "community",
+   "sha256": "3ffb9baec881c67890415f7be4b50db0986a4c47156462db53a2cf9341cbcf95"
+  },
+  {
    "file": "libpng-1.6.59-r0.apk",
    "repo": "main",
    "sha256": "bccd127f8c42bc5c21c018b6b1dc977128f3bad64c3412e541c09e96e8b227a4"
@@ -592,14 +646,20 @@
    "sha256": "011070c4c189b40f420c8b3a002aac8576d0da470dcfd6d98d8a1405ce4c98e6"
   },
   {
-   "file": "libssl3-3.5.9-r0.apk",
+   "file": "libssl3-3.5.10-r0.apk",
    "repo": "main",
-   "sha256": "20ac252b276d73f2c69c1d25f84537c7fba81caefc026c6be1094b394af2082e"
+   "sha256": "48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4"
   },
   {
    "file": "libstdc++-15.2.0-r5.apk",
    "repo": "main",
    "sha256": "2302e766d4e4926038ec166ecb85837ee884576115236ddb565e3a5fca4a11d7"
+  },
+  {
+   "file": "libstdc++-dev-15.2.0-r5.apk",
+   "repo": "main",
+   "sha256": "8385c811d93b64ee1877005a5473cde8ebabe82d346301f2b153ff8cb6a71510",
+   "build": true
   },
   {
    "file": "libtasn1-4.21.0-r0.apk",
@@ -610,6 +670,11 @@
    "file": "libunistring-1.4.2-r0.apk",
    "repo": "main",
    "sha256": "58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c"
+  },
+  {
+   "file": "libunwind-1.8.3-r0.apk",
+   "repo": "main",
+   "sha256": "4713b081b36a2effa2d43c23b72c8f8ee3f91d56d490426aa11f815157f1ca83"
   },
   {
    "file": "libuuid-2.42.3-r1.apk",
@@ -652,9 +717,9 @@
    "sha256": "823e7ecca489a20376488031e3c776654b2cbec0ee545af7db478837df09b0da"
   },
   {
-   "file": "libxml2-2.13.9-r2.apk",
+   "file": "libxml2-2.13.9-r5.apk",
    "repo": "main",
-   "sha256": "0a860a26ebdfea491498386fe682130f4c5565e46ee8e0a2281256db2ef1be27"
+   "sha256": "1b955e97abfb07f24a1d6d4b7699be8f4f55fc180fd1f8191408335c36bf603c"
   },
   {
    "file": "libxmu-1.3.1-r0.apk",
@@ -672,19 +737,30 @@
    "sha256": "2fe4588dcab83f29ea12bf8ce4a63d25a487f1e86edc75bf60720b7da59dee7a"
   },
   {
+   "file": "libyuv-0.0.1928-r0.apk",
+   "repo": "main",
+   "sha256": "d16c6f425629de40bb307fc582d5985bed7043e5ef82ffee6816556eb03a0f8b"
+  },
+  {
    "file": "llvm22-libs-22.1.3-r1.apk",
    "repo": "main",
    "sha256": "6b1b25fdc82cd6d0e2fb57594d08d405569d4776e4b9c56012bd81f8dd90805a"
   },
   {
-   "file": "mdev-conf-4.10-r0.apk",
+   "file": "mdev-conf-4.10-r1.apk",
    "repo": "main",
-   "sha256": "9444c6e9def57f134ee353f3bf6f539175bbab44719765a5cd4fbedc36ca0529"
+   "sha256": "98825de85e31ea4a10d3bf5153468ce3f77929b5aa081cf6bfbf60c2b37a65b1"
   },
   {
    "file": "mesa-26.1.6-r0.apk",
    "repo": "main",
    "sha256": "081ea0a54f57373442b539e353a296f178af39a9e5e11da6b571424c398275e5"
+  },
+  {
+   "file": "mesa-dev-26.1.6-r0.apk",
+   "repo": "main",
+   "sha256": "d6b92af5fdad93988cf07cb62a10214bf191e3f5911b33c7dccb9e96397babbc",
+   "build": true
   },
   {
    "file": "mesa-dri-gallium-26.1.6-r0.apk",
@@ -720,6 +796,12 @@
    "file": "musl-1.2.6-r3.apk",
    "repo": "main",
    "sha256": "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5"
+  },
+  {
+   "file": "musl-dev-1.2.6-r3.apk",
+   "repo": "main",
+   "sha256": "45afe0a9f78de3402b6b5d11f5153ed955bf59d59b45344d9c3fed9f4bbf2f66",
+   "build": true
   },
   {
    "file": "musl-utils-1.2.6-r3.apk",
@@ -792,6 +874,12 @@
    "sha256": "70027c3bd72b493fce0afcb211f9af7dab54bd685f1e9579d338d1e70f36456b"
   },
   {
+   "file": "qt6-qtbase-dev-6.11.1-r0.apk",
+   "repo": "community",
+   "sha256": "49fa3c26ffaf82b361bfb21c3f926ac2172c49f0ecda25d2067ae4bc67a04680",
+   "build": true
+  },
+  {
    "file": "qt6-qtbase-wayland-6.11.1-r0.apk",
    "repo": "community",
    "sha256": "3c526e76457ec03cd651d3722648c1a3f1507c55823c1838ad6a337122c6dfde"
@@ -805,6 +893,12 @@
    "file": "qt6-qtdeclarative-6.11.1-r0.apk",
    "repo": "community",
    "sha256": "5349782c490623a0e445072cf7c0cccb72d905e82e82274f6ad5f2047f9b6452"
+  },
+  {
+   "file": "qt6-qtdeclarative-dev-6.11.1-r0.apk",
+   "repo": "community",
+   "sha256": "b99d58dafb54b18a57b5540bcb390483504ff06c6ef322282de44b192bf69371",
+   "build": true
   },
   {
    "file": "qt6-qtsvg-6.11.1-r0.apk",
@@ -825,6 +919,12 @@
    "file": "qt6-qtwebsockets-6.11.1-r0.apk",
    "repo": "community",
    "sha256": "876a0e89b8d46f6e4c27b7d8863d8f7babff454e62a4f6c110565a65430d105b"
+  },
+  {
+   "file": "qt6-qtwebsockets-dev-6.11.1-r0.apk",
+   "repo": "community",
+   "sha256": "f2acbe575e464f3676e5a3ac8f55973c5b0b9c91d41b7bfda1d68cfe25f4b064",
+   "build": true
   },
   {
    "file": "qt6-qtwebsockets-libs-6.11.1-r0.apk",
@@ -862,9 +962,9 @@
    "sha256": "28a3be7fe2552c2c11b33a366c7bf6a67a408d9bf509bfe66aea68bf79467c60"
   },
   {
-   "file": "ssl_client-1.37.0-r31.apk",
+   "file": "ssl_client-1.37.0-r32.apk",
    "repo": "main",
-   "sha256": "fa2911d412b7922b17a07829914ee630c2cd7091ef558abd4329ffb6020f879d"
+   "sha256": "35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97"
   },
   {
    "file": "tslib-1.24-r0.apk",
@@ -992,9 +1092,14 @@
    "sha256": "2521746c93b4a006ed1b225a2b1851eb685f31885d31740160050d50e13b79b8"
   },
   {
-   "file": "xz-libs-5.8.4-r0.apk",
+   "file": "xz-libs-5.8.5-r0.apk",
    "repo": "main",
-   "sha256": "9be375832e747afe14f98e400e8b55d8f6fde25e41663090c81600628daab093"
+   "sha256": "1aeb4822fb375c07d32d35170993a31a1c533b270ee6f408eb0c117b65782476"
+  },
+  {
+   "file": "yaml-0.2.5-r2.apk",
+   "repo": "main",
+   "sha256": "fb6587c62fbd339d934ca9feb387aa9b3b2003710a1081d8287a4ec49a3d658f"
   },
   {
    "file": "zlib-1.4-r0.apk",
@@ -1002,9 +1107,9 @@
    "sha256": "d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de"
   },
   {
-   "file": "zstd-libs-1.5.7-r2.apk",
+   "file": "zstd-libs-1.6.0-r1.apk",
    "repo": "main",
-   "sha256": "2bb5136c89f5b0bbe1554c8915a3b520d5aa63ae2a51d4d821eb81698db5a818"
+   "sha256": "923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae"
   }
  ]
 }

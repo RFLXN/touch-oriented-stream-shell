@@ -10,6 +10,7 @@
 #                 1. 대기 FIFO(`/run/toss-standby`)를 만든다. 키오스크(`tf-kiosk`)는 이것이 있는 동안 UI를 띄우지 않고 기다린다.
 #                 2. UI 컴포지터(`cage`)를 끝낸다. UI가 터치 장치를 닫으면 터치 드라이버가 칩을 재운다
 #                    (커널 패치 `src/os/kernel/patches/ilitek-sleep-when-closed.patch`).
+#                    UI는 이때 정리 없이 끝나므로, 켜 두었을 수 있는 카메라 옆 LED(`green:camera`)를 여기서 끈다.
 #                 3. 프레임버퍼 콘솔을 떼고(`vtcon1`) 화면을 끈다(`fb0/blank` = 4, DPMS 끔. 패널 전원과 백라이트도 꺼진다).
 #                    콘솔을 떼는 까닭: 콘솔이 붙어 있으면 버튼 입력(음량 키 등) 하나에도 커널이 화면을 다시 켠다.
 #                 4. 큰 코어(cpu4, cpu5)를 내리고 남은 코어의 클럭 정책을 `powersave`로 바꾼다(원래 정책은 기억해 둔다).
@@ -35,6 +36,7 @@ standby_on() {
 		sleep 0.1
 		i=$((i + 1))
 	done
+	echo 0 >/sys/class/leds/green:camera/brightness 2>/dev/null
 	echo 0 >/sys/class/vtconsole/vtcon1/bind 2>/dev/null
 	echo 4 >/sys/class/graphics/fb0/blank 2>/dev/null
 	for c in $big; do

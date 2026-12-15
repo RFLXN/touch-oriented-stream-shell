@@ -12,10 +12,11 @@
 | 이더넷 | 동작 (100Mbps), 케이블을 꽂으면 자동으로 IP 수신, MAC 주소 고정 |
 | CPU | 부하에 따라 주파수 자동 조절 (리틀 코어 최대 1.416GHz, 빅 코어 최대 1.8GHz), 과열 시 자동 스로틀링 |
 | GPU | Mali-T860 가속 (Panfrost, OpenGL ES 3.1) |
+| 카메라 | 앞면 OV5675 두 개가 영상을 내보낸다(ISP 경유, libcamera로 자동 노출·화이트 밸런스, 640×480 약 30fps 확인). 어시스턴트 모드의 얼굴 추적이 cam0을 쓴다 |
 | 사운드 | 스피커 출력 |
 | 시계 | 부팅 시 네트워크 시각으로 자동 동기화, KST |
-| 앱 | 스트림덱 앱: Rust 데몬(`tossd`) + QML UI. 부팅 시 자동으로 떠서 서로 연결된다. 위젯 배치를 기기에서 편집하고, 페어링한 PC의 미디어를 제어하며, 덱과 PC의 리소스 사용량을 미터로 표시하고, PC에 등록해 둔 명령을 버튼·스위치·노브로 실행한다 |
-| PC 쪽 | `toss-connector`: PC에서 동작하며 덱에 접속한다. 브라우저 기반 웹 콘솔, NixOS 모듈(설치·자동 실행, 권한·명령 선언적 관리) |
+| 앱 | 스트림덱 앱: Rust 데몬(`tossd`) + QML UI. 부팅 시 자동으로 떠서 서로 연결된다. 위젯 배치를 기기에서 편집하고, 페어링한 PC의 미디어를 제어하며, 덱과 PC의 리소스 사용량을 미터로 표시하고, PC에 등록해 둔 명령을 버튼·스위치·노브로 실행한다. 상단바의 모드 버튼으로 위젯 화면(덱 모드)과 Live2D 모델 화면(어시스턴트 모드)을 오간다. 어시스턴트 모드에서는 앞면 카메라로 사람 얼굴을 찾아 모델이 그쪽을 바라본다(덱 안에서 검출하거나 LAN의 어시스턴트 서버에 맡긴다) |
+| PC 쪽 | `toss-connector`: PC에서 동작하며 덱에 접속한다. 브라우저 기반 웹 콘솔(어시스턴트 대화창 포함), NixOS 모듈(설치·자동 실행, 권한·명령 선언적 관리). `toss-assistant`: 홈서버처럼 늘 켜 둔 PC에서 덱의 카메라 영상으로 얼굴을 찾아 주고, 웹 콘솔 대화창의 말을 LLM(사용자가 로그인한 Claude Code 또는 Antigravity CLI. 서버에서 실행 중에 고른다)에 넘겨 답을 돌려주는 어시스턴트 서버(Nix 패키지와 NixOS 모듈) |
 | 전원 | 설정에서 화면 밝기, 절전, 전원 끄기 지원. 절전은 화면과 터치만 끄고 PC 연결은 유지하며, 전원 버튼이나 PC로 깨운다. 페어링한 PC가 하나도 연결돼 있지 않으면 30초 뒤 스스로 절전에 들어간다 |
 | 접속 | Micro USB 케이블 하나로 SSH와 시리얼 콘솔 제공. 같은 공유기에서는 LAN으로도 SSH 접속 가능. SSH는 덱 설정에서 비활성화 가능 |
 | 재현성 | 이미지 전체를 Nix로 빌드. 같은 커밋에서는 바이트 단위로 동일한 이미지 생성 |
@@ -42,10 +43,12 @@ LAN 케이블, 시리얼 어댑터, 분해 공구는 필요 없다.
 - Nix(flakes 활성화)가 설치된 x86_64 리눅스. NixOS에서 작업했다.
 - 디스크 여유 공간 약 25GB (백업 15GB, 커널 빌드 3GB, 이미지, Alpine 패키지 아카이브 100MB 등)
 - 인터넷 연결 (커널 소스, Alpine 패키지)
+- (선택) 어시스턴트 모드의 얼굴 검출을 맡길 서버: 덱과 같은 LAN에 늘 켜 둔 x86_64 리눅스 PC(Nix 필요, GPU는 필요 없음). 없으면 덱 안에서 검출한다([03-userland-guide.md](03-userland-guide.md) 3.16절 "얼굴 추적과 어시스턴트 서버")
+- (선택) 어시스턴트와 대화하려면 위 서버와, 서버에 설치하고 로그인한 Claude Code(구독 계정) 또는 Antigravity CLI가 필요하다. 사용량은 그 계정의 플랜에서 차감된다([03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화")
 
 ### 별도로 받아야 하는 파일
 
-저장소에 포함되지 않은 파일이 두 가지 있다.
+저장소에 포함되지 않은 파일이 세 가지 있다.
 
 **1. RK3399 로더** — 스크립트가 내려받아 SHA-256을 검증한다.
 
@@ -67,6 +70,11 @@ nix develop -c src/scripts/fetch-loader.sh
 
 - 익명 업로드라 출처를 보증할 수 없다. MD5 체크섬은 "이 문서를 쓸 당시 실제로 사용해 동작을 확인한 파일과 같다"는 것만 보장한다. `src/scripts/downgrade.sh`가 플래싱 전에 검증한다.
 - 이 이미지는 다운그레이드에만 쓰는 것이 아니다. **순정 커널**(복귀용)과 **Wi-Fi·블루투스 펌웨어**도 여기서 추출한다.
+
+**3. Live2D Cubism SDK for Native 5-r.5**: 덱의 Live2D QML 모듈(`toss.live2d`, 2.6절)을 빌드할 때 필요하다. [Live2D SDK 다운로드 페이지](https://www.live2d.com/en/sdk/download/native/)에서 라이선스에 동의하고 `CubismSdkForNative-5-r.5.zip`을 받아 저장소 루트나 `local/`에 둔다(압축을 푼 폴더도 된다). 빌드는 이 SDK에서 Cubism Core의 헤더와 Linux arm64 정적 라이브러리만 꺼내 쓰며, 해시는 `src/app/live2d/cubism.json`에 기록돼 있다(2.6절 "준비").
+
+- Cubism Core는 Live2D 독점 라이선스(Live2D Proprietary Software License)라 공개 저장소에 넣을 수 없다. 개인과 소규모 사업자의 개발·개인 사용은 무료다. Cubism Native Framework(Live2D Open Software License)는 빌드가 GitHub에서 직접 받는다.
+- `toss.live2d`를 끄면 이 파일은 필요 없다.
 
 LineageOS 이미지는 필요 없다. 작업 중 하드웨어 정보를 읽으려고 거쳤지만, 그 결과는 이미 저장소의 디바이스 트리와 드라이버에 반영돼 있다.
 
@@ -178,13 +186,13 @@ src/scripts/flash.sh --reboot
 
 ## 2.6 이미지 빌드
 
-이미지는 Nix로 빌드한다. `nix/build.nix`가 `buildImage` 함수를 제공하고, `flake.nix`가 옵션을 넘겨 이 함수를 호출한다. 빌드 정의는 셋으로 나뉜다. git 외부에서 오는 재료(Alpine 패키지, 순정 추출물)는 `nix/inputs.nix`, 커널과 디바이스 트리는 `nix/kernel.nix`, 나머지(initramfs, 데몬, 루트 파일시스템, 부트 이미지 2종, 옵션)는 `nix/build.nix`에 있다. **같은 커밋에서는 바이트 단위로 동일한 이미지가 나온다.** 기기가 초기화되거나 망가져도 저장소만 있으면 똑같은 상태로 복구할 수 있게 하려는 설계다.
+이미지는 Nix로 빌드한다. `nix/build.nix`가 `buildImage` 함수를 제공하고, `flake.nix`가 옵션을 넘겨 이 함수를 호출한다. 빌드 정의는 셋으로 나뉜다. git 외부에서 오는 재료(Alpine 패키지, 순정 추출물, Live2D Cubism)는 `nix/inputs.nix`, 커널과 디바이스 트리는 `nix/kernel.nix`, 나머지(initramfs, 데몬, Live2D 모듈, 루트 파일시스템, 부트 이미지 2종, 옵션)는 `nix/build.nix`에 있다. **같은 커밋에서는 바이트 단위로 동일한 이미지가 나온다.** 기기가 초기화되거나 망가져도 저장소만 있으면 똑같은 상태로 복구할 수 있게 하려는 설계다.
 
 ### 준비
 
-별도 작업은 필요 없다. `local/downgrade/image/`에 순정 761 이미지만 있으면 된다(2.1절).
+별도 작업은 필요 없다. `local/downgrade/image/`에 순정 761 이미지가 있고, 저장소 루트나 `local/`에 Cubism SDK가 있으면 된다(2.1절).
 
-빌드에는 git에 없는 재료가 두 가지 필요하다. 순정 이미지에서 꺼낸 무선 펌웨어·순정 부트 이미지, 그리고 버전 고정한 Alpine 패키지 파일이다. Nix는 이것들을 해시로만 찾는다. Nix 스토어에 없으면 `build-all.sh`가 알아서 스토어에 넣고 다시 빌드한다. Alpine 패키지 아카이브(`local/archive/alpine/`)가 없거나 일부 빠져 있어도 멈추지 않는다. `[info] local/archive/alpine에 없는 패키지가 있습니다. 미러에서 내려받습니다.`를 출력하고 빠진 패키지는 Nix가 Alpine 미러에서 받는다(미러에서도 내려갔다면 그때 빌드가 실패한다). 수동으로 넣으려면:
+빌드에는 git에 없는 재료가 세 가지 필요하다. 순정 이미지에서 꺼낸 무선 펌웨어·순정 부트 이미지, 버전 고정한 Alpine 패키지 파일, 그리고 Cubism SDK에서 꺼낸 Cubism Core다(`toss.live2d`일 때만). Nix는 이것들을 해시로만 찾는다. Nix 스토어에 없으면 `build-all.sh`가 알아서 스토어에 넣고 다시 빌드한다. Alpine 패키지 아카이브(`local/archive/alpine/`)가 없거나 일부 빠져 있어도 멈추지 않는다. `[info] local/archive/alpine에 없는 패키지가 있습니다. 미러에서 내려받습니다.`를 출력하고 빠진 패키지는 Nix가 Alpine 미러에서 받는다(미러에서도 내려갔다면 그때 빌드가 실패한다). 수동으로 넣으려면:
 
 ```bash
 src/scripts/stock-to-store.sh
@@ -194,7 +202,11 @@ src/scripts/stock-to-store.sh
 src/scripts/alpine-lock.sh restore
 ```
 
-앞의 스크립트가 다루는 재료는 제조사 소유물이라 git에 넣지 않고 `src/os/stock.json`의 SHA-256과 대조해 스토어에 넣는다. 뒤의 스크립트는 `local/archive/alpine/`에서 꺼낸다(아카이브에 빠진 패키지가 있으면 있는 것만 넣고 실패로 끝난다).
+```bash
+src/scripts/cubism-to-store.sh
+```
+
+첫 스크립트가 다루는 재료는 제조사 소유물이라 git에 넣지 않고 `src/os/stock.json`의 SHA-256과 대조해 스토어에 넣는다. 두 번째 스크립트는 `local/archive/alpine/`에서 꺼낸다(아카이브에 빠진 패키지가 있으면 있는 것만 넣고 실패로 끝난다). 세 번째 스크립트는 같은 이유로 Cubism Core를 `src/app/live2d/cubism.json`의 SHA-256과 대조해 스토어에 넣는다. 인자가 없으면 저장소 루트와 `local/`에서 `CubismSdkForNative-5-r.5` 폴더나 `.zip`을 찾고, 다른 곳에 있으면 경로를 인자로 준다. 해시가 다르면(다른 버전의 SDK) `[FAIL] 해시 불일치`를 출력하고 거절한다. `build-all.sh`는 SDK를 찾지 못해도 멈추지 않고 안내만 출력하며, 그 뒤 빌드가 Cubism Core를 찾지 못하면 SDK를 받는 곳과 이 스크립트를 안내하고 실패한다.
 
 ### 빌드
 
@@ -232,8 +244,16 @@ src/scripts/build-all.sh
 | 설정, 디바이스 트리, 드라이버, 빌드 절차 (`src/os/`, `nix/`) | git 커밋 | 수정 후 커밋 |
 | 커널 소스, 컴파일러(Rust 포함) 등 빌드 툴체인 | `flake.lock` | `nix flake update` |
 | 데몬 Rust 의존 크레이트 | `src/app/tossd/Cargo.lock` | `cargo update` |
-| Alpine 패키지 (의존성 포함 200개 — 루트용 199개 + initramfs용 `busybox-static`) | `src/os/alpine/lock.json` (파일명과 SHA-256) | `src/scripts/alpine-lock.sh update` |
+| Alpine 패키지 (런타임 209개: 의존성 포함 루트용 208개 + initramfs용 `busybox-static`. 빌드 전용 10개: 아래) | `src/os/alpine/lock.json` (파일명과 SHA-256. 빌드 전용은 `"build": true`) | `src/scripts/alpine-lock.sh update` (빌드 전용만 다시 고정할 때는 `build`) |
+| 빌드 전용 Alpine 패키지 (`src/os/alpine/build-packages`: `musl-dev`, `libstdc++-dev`, `libgcc-static`, `gcc`, `qt6-qtbase-dev`, `qt6-qtdeclarative-dev`, `mesa-dev`, 얼굴 추적용 `libcamera-dev`, `libjpeg-turbo-dev`, `qt6-qtwebsockets-dev`) | 위와 같은 lock 파일. 기기용 C++ 모듈(Live2D, 얼굴 추적)을 빌드하는 sysroot에만 쓰고 루트에는 설치하지 않는다 | `src/scripts/alpine-lock.sh build` |
 | 순정에서 추출한 펌웨어·커널 | `src/os/stock.json` (SHA-256) | 바꿀 일 없음 |
+| Cubism Core (헤더, Linux arm64 정적 라이브러리) | `src/app/live2d/cubism.json` (SDK 이름 `CubismSdkForNative-5-r.5`와 파일별 SHA-256) | 새 SDK를 받아 해시를 갱신 |
+| Cubism Native Framework | `src/app/live2d/cubism.json` (GitHub 태그 `5-r.5`의 커밋과 해시) | 태그·커밋·해시를 갱신 |
+| libfacedetection (덱 안의 얼굴 검출기) | `nix/inputs.nix`의 `facedetection` (GitHub 커밋과 해시) | 커밋·해시를 갱신 |
+| 어시스턴트 서버의 SCRFD 가중치 | `nix/toss-assistant.nix` (InsightFace v0.7 릴리스의 `buffalo_m`, `buffalo_l` 묶음 해시). 비상업 연구용 라이선스라 저장소에 넣지 않는다 | 릴리스 파일과 해시를 갱신 |
+| 어시스턴트 서버의 파이썬 의존성 (OpenCV, InsightFace, onnxruntime, websockets, NumPy) | `flake.lock` (nixpkgs) | `nix flake update` |
+| 어시스턴트 대화가 부르는 Claude Code | 서버의 NixOS 설정이 쓰는 nixpkgs의 `claude-code`(모듈 옵션 `chat.claudeCode.package`). 이 저장소의 패키지에는 넣지 않는다 | 서버의 nixpkgs를 갱신 |
+| 어시스턴트 대화가 부르는 Antigravity CLI | 서버에 설치한 `agy`(모듈 옵션 `chat.agy.package` 또는 실행 파일 경로 `chat.agy.binary`). 이 저장소의 패키지에는 넣지 않는다 | 서버에 설치한 agy를 갱신 |
 | 기기 고유 값 (MAC 주소 등) | `local/device/rootfs/` — git 외부에서 직접 보관 | 2.9절 |
 
 **Alpine 패키지 아카이브(`local/archive/alpine/`)는 지우지 말고 백업해 둔다.** Alpine 미러는 패키지가 업데이트되면 이전 버전 파일을 삭제한다. lock 파일에 기록된 버전이 미러에서 내려간 뒤에는 이 아카이브가 유일한 소스다. Nix 스토어를 정리해서 패키지가 지워졌다면 `src/scripts/alpine-lock.sh restore`로 아카이브에서 다시 넣는다. 아카이브 무결성은 `src/scripts/alpine-lock.sh check`로 확인한다.
@@ -243,6 +263,7 @@ src/scripts/build-all.sh
 | 파일 | 내용 |
 |---|---|
 | `src/os/alpine/packages` | 설치할 패키지 목록. 수정 후 `src/scripts/alpine-lock.sh update`로 lock 파일을 갱신해야 반영된다 |
+| `src/os/alpine/build-packages` | 빌드에만 쓰는 개발 패키지 목록(루트에는 설치하지 않는다). 의존성을 따라가지 않고 적힌 패키지만 고정한다. 수정 후 `src/scripts/alpine-lock.sh build`로 lock 파일을 갱신한다 |
 | `flake.nix`의 `buildImage { … }` 인자 | 아래 표의 옵션. 기본값은 `nix/build.nix`에 정의 |
 | `src/os/kernel/cmdline` | 커널 부팅 인자 |
 | `src/os/rootfs/` | 루트 파일시스템의 같은 경로에 그대로 덮어씌우는 파일 |
@@ -266,6 +287,7 @@ images = buildImage {
   };
   toss = {
     enable = true;
+    live2d = true;
   };
   splash = {
     enable = true;
@@ -287,13 +309,14 @@ images = buildImage {
 | `kiosk.enable` | `false` | `true`면 부팅 후 화면에 앱 하나를 전체 화면으로 띄우고, 종료되면 다시 띄운다. `false`면 화면에 로그인 프롬프트가 뜬다 |
 | `kiosk.command` | `"foot"` | 실행할 명령. 비루트 사용자 `kiosk`로 실행된다. 기본값은 터미널, 스트림덱 UI는 `"toss-shell"` |
 | `toss.enable` | `false` | `true`면 스트림덱 앱(`src/app/`)을 포함한다: 데몬 `tossd`를 서비스로 올리고 UI 정의를 `/usr/share/toss/ui`에 배치 |
+| `toss.live2d` | `false` | `true`면 Live2D QML 모듈(`src/app/live2d/`)을 빌드해 `/usr/lib/qt6/qml/Live2D`에 넣는다. `toss.enable`이 켜져 있을 때만 적용된다. 빌드에 Cubism SDK가 필요하다(2.1절). 모듈은 렌더러일 뿐이고 모델 파일은 공통 이미지에 넣지 않는다(모델은 `local/device/rootfs/`로 넣는다. 2.9절, [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 모드"). 얼굴 추적(`FaceTracker`)도 이 모듈에 들어 있다. 끄면 어시스턴트 모드에 모듈이 없다는 안내가 뜬다 |
 | `splash.enable` | `false` | `true`면 부팅 중 화면(커널 로그·OpenRC 로그 자리)에 그림이나 애니메이션을 띄운다(아래 "부팅 스플래시"). 부팅 인자에서 `console=tty0`을 빼고 `logo.nologo`, `vt.global_cursor_default=0`, `tf.splash`를 더한다. 그림은 저장소가 아니라 `local/splash/`에 둔다 |
 | `splash.background` | `"#000000"` | 배경색(`"#rrggbb"`). 그림의 투명한 부분과 그림 바깥을 채운다. 그림이 없으면 이 색만 칠한다 |
 | `splash.width` | `0` | 화면(800×1280)에 놓을 그림의 너비(px). 비율을 유지해 크기를 바꾼다. `0`이면 원본 크기 |
 | `splash.align` | `"center"` | 세로 위치: `"center"`, `"top"`, `"bottom"`. 가로는 항상 가운데다 |
 | `splash.offset` | `0` | `align` 기준에서 옮길 거리(px). `top`·`bottom`이면 그 가장자리에서 안쪽으로, `center`면 아래쪽으로(음수면 반대) |
 
-**현재 설정은 `ssh.lan = true`, 공개키 없음, `ntp.enable = true`, `kiosk.enable = true`(스트림덱 UI), `toss.enable = true`, 부팅 스플래시(배경 `#16181b`, 가운데 정렬, 너비 640px. 그림은 `local/splash/`)다.** 비밀번호 없는 root를 LAN에 연 상태이므로 공유기가 외부 접속을 차단하는 내부망이라는 전제다. 다른 환경이라면 `ssh.lan = false`(기본값)로 두거나 공개키를 등록해야 한다. 옵션을 바꾸면 루트 이미지만 다시 빌드된다(`splash`는 부트 이미지만).
+**현재 설정은 `ssh.lan = true`, 공개키 없음, `ntp.enable = true`, `kiosk.enable = true`(스트림덱 UI), `toss.enable = true`, `toss.live2d = true`, 부팅 스플래시(배경 `#16181b`, 가운데 정렬, 너비 640px. 그림은 `local/splash/`)다.** 비밀번호 없는 root를 LAN에 연 상태이므로 공유기가 외부 접속을 차단하는 내부망이라는 전제다. 다른 환경이라면 `ssh.lan = false`(기본값)로 두거나 공개키를 등록해야 한다. 옵션을 바꾸면 루트 이미지만 다시 빌드된다(`splash`는 부트 이미지만).
 
 #### 부팅 스플래시
 
@@ -414,6 +437,8 @@ Wi-Fi 접속 정보처럼 사용자가 기기에서 설정한 값은 여기에 �
 |---|---|---|
 | `etc/tossfront/eth0.mac` | 이더넷 MAC 주소. 순정 안드로이드 동작 중의 `eth0` 주소를 적어 둔다 | eMMC 고유 번호에서 파생한 주소 사용 (기기마다 고정이지만 순정 MAC과는 다름) |
 | `etc/dropbear/dropbear_*_host_key` | SSH 호스트 키 | 플래싱할 때마다 새로 생성 |
+| `usr/share/toss/live2d/<폴더>/` | 어시스턴트 모드의 Live2D 모델(`*.model3.json`과 moc3, 물리, 텍스처). 기기마다 다른 값은 아니지만 저작권과 크기 때문에 저장소와 공통 이미지에 넣지 않고 여기에 둔다. 텍스처는 원본(8192)의 절반 크기로 줄여 둔다([03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 모드") | 어시스턴트 모드에 "No Live2D model" 안내가 뜬다 |
+| `etc/tossfront/assistant.json` | 어시스턴트 서버 설정(`server`: WebSocket 주소, `token`: 공유 토큰, `rotation`: `cw`). 서버 주소와 토큰이 들어 있어 저장소에 넣지 않는다. UI(`kiosk` 사용자)가 읽을 수 있게 둔다([03-userland-guide.md](03-userland-guide.md) 3.16절 "얼굴 추적과 어시스턴트 서버") | 얼굴 추적이 덱 안에서만 검출한다(로컬 모드) |
 
 파일 권한은 PC에 있는 그대로 복사되고 소유자는 root가 된다.
 
@@ -473,7 +498,8 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 | 네트워크 | 이더넷(STMMAC, RTL8201 PHY), SDIO, Wi-Fi(`brcmfmac`), 블루투스(HCI UART, BCM), IPv6, SYN 쿠키 |
 | 기타 | RK808 RTC |
 | 오디오 | ALSA SoC, Rockchip I2S, ES8316 코덱, `simple-audio-card`, `simple-audio-amplifier` |
-| 비활성화 | 미디어, PCI, ACPI, EFI, 가상화 |
+| 카메라 | 미디어 지원(카메라, 플랫폼 드라이버), Rockchip ISP1(`rkisp1`), MIPI DPHY RX0, OV5675 센서 |
+| 비활성화 | PCI, ACPI, EFI, 가상화 |
 
 ### 디바이스 트리 (`src/os/kernel/dts/rk3399-toss-front.dts`)
 
@@ -500,11 +526,13 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 | Wi-Fi | SDIO, 전원 시퀀스(32kHz 클럭 + WL_REG_ON), host-wake |
 | 블루투스 | UART0(흐름 제어), `brcm,bcm4345c5` |
 | `uart3`, gpio-hog 2개 | 결제 보안 프로세서(SP. 마그네틱 카드 리더와 NFC 리더가 이 칩 안에 있다)용. `uart3`을 켜고(`uart3_xfer` 핀, 흐름 제어 없음), SP 리셋 선 GPIO4_D5(`pay-reset`)와 `iccard` 선 GPIO1_D0(`iccard-power`)을 gpio-hog로 high에 고정한다. 순정 커널도 두 선을 high로 두었다. 리셋 선을 hog로 잡았으므로 사용자 공간에서는 SP를 리셋할 수 없고, 재부팅해도 선이 high로 남아 SP가 리셋되지 않는다([01-findings.md](01-findings.md) 1.3절 "카드 리더와 NFC") |
+| 카메라 (`camera@10`, `camera@36`) | 앞면 OV5675 두 개(I2C2, 400kHz). cam0(`0x10`)은 DPHY RX0 → ISP0(`isp0`, `isp0_mmu`, `mipi_dphy_rx0`), cam1(`0x36`)은 DPHY TX1RX1 → ISP1(`isp1`, `isp1_mmu`, `mipi_dsi1`. 두 번째 DSI의 PHY를 수신으로 쓰며 메인라인 PinePhone Pro와 같은 구성). 전원은 레일마다 GPIO로 켜는 고정 레귤레이터(AVDD, DOVDD, DVDD, 기동 지연 포함)이고, 메인라인 드라이버가 리셋 핀만 다루므로 PWDN도 레귤레이터로 두어 세 레일의 `vin-supply`로 묶는다. PWDN 레귤레이터의 입력은 `vcc_1v8`이다(부팅 직후 칩 ID 읽기 실패를 막으려는 것). 리셋 핀은 `GPIO_ACTIVE_LOW`로 적는다(순정은 "높음 = 동작"). 기준 클럭 핀 `cif_clkouta`는 두 센서가 함께 쓰므로 I2C2 노드의 pinctrl에 둔다. `link-frequencies`는 450MHz. 자세한 이유는 DTS 머리 주석과 [01-findings.md](01-findings.md) 1.3절 "카메라" |
 
-### 패널 드라이버 (`src/os/kernel/drivers/`)
+### 직접 작성한 드라이버 (`src/os/kernel/drivers/`)
 
 - `panel-sunmi-toss-front.c`: compatible 문자열 `sunmi,toss-front-m13`. 순정과 같은 전원 시퀀스로 켜고 초기화 명령 시퀀스를 전송한다. 마지막에 패널 전원 레지스터를 읽어 `0x9c`가 아니면 경고를 띄운다.
 - `panel-sunmi-toss-front-init.h`: 순정 디바이스 트리의 `mipi_lcd_23` 초기화 명령 199개. `src/scripts/gen-panel-init.py`로 생성한다.
+- `leds-aw2016.c`: compatible 문자열 `awinic,aw2016`. I2C7 `0x64`의 LED 칩(전원 표시등 초록·빨강, 카메라 옆 LED)을 `green:power`, `green:camera`, `red:power`로 내놓는다. 프로브할 때 칩의 충전 표시 모드를 끄고, 끄거나 재부팅할 때 되돌린다(이유는 [03-userland-guide.md](03-userland-guide.md) 3.5절 "카메라 옆 LED").
 - 빌드 시 커널 트리에 복사하고 Kconfig와 Makefile에 등록한다(`src/os/kernel/kbuild.sh`).
 
 ### 커널 패치 (`src/os/kernel/patches/`)
@@ -515,6 +543,7 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 |---|---|
 | `usb2phy-dcp-peripheral.patch` | USB2 PHY(`phy-rockchip-inno-usb2`)가 충전기 감지에서 전용 충전기(DCP)로 판정해도 PHY를 켜고 장치 모드로 들어간다. 덱이 켜진 상태에서 Micro USB를 꽂으면 PC를 DCP로 잘못 판정해 PHY를 꺼 두었기 때문이다([01-findings.md](01-findings.md) "부팅 후 연결한 Micro USB"). 진짜 충전기에 꽂으면 호스트가 없으니 아무 일도 일어나지 않는다 |
 | `ilitek-sleep-when-closed.patch` | 터치 드라이버(`ilitek_ts_i2c`)가 입력 장치를 마지막 사용자가 닫으면 인터럽트를 끄고 칩을 재우며, 다시 열면 칩을 깨우고 리셋한다. 원래 드라이버는 시스템 절전에서만 칩을 재우는데, 덱의 절전은 시스템 절전이 아니라 UI(`cage`)를 끄는 방식이라 UI가 터치 장치를 닫아도 칩이 계속 깨어 있었기 때문이다 |
+| `ov5675-xvclk-tolerance.patch` | 카메라 센서 드라이버(`ov5675`)가 기준 클럭이 19.2MHz에서 ±1% 안이면 받아들인다. 원래 드라이버는 정확히 19.2MHz만 받는데, RK3399의 카메라 클럭 출력(`clk_cifout`)은 PLL을 1~32로 나누기만 해서 가장 가까운 값이 GPLL ÷ 31 = 19.16MHz(-0.2%)이기 때문이다. 프레임 속도와 MIPI 속도가 0.2% 느려질 뿐이다([01-findings.md](01-findings.md) 1.3절 "카메라") |
 
 ### Alpine 루트 (`nix/build-rootfs.sh`, `src/os/rootfs/`, `src/os/alpine/`)
 
@@ -522,13 +551,14 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 
 | 항목 | 내용 |
 |---|---|
-| 패키지 | `src/os/alpine/packages`에 선언. 기본 시스템, SSH, 네트워크(`iw`, `wpa_supplicant`, `dhcpcd`, `bluez`), 오디오(`alsa-utils`), 그래픽(Mesa, `kmscube`), 화면(`cage`, `seatd`, `eudev`, `foot`, 폰트 — DejaVu 및 한·중·일 Noto CJK), Qt Quick 및 온스크린 키보드(스트림덱 UI용), 진단 도구(`evtest`, `grim`). lock 파일의 200개 중 199개가 루트에 설치된다(나머지 1개 `busybox-static`은 initramfs에만 들어감) |
+| 패키지 | `src/os/alpine/packages`에 선언. 기본 시스템, SSH, 네트워크(`iw`, `wpa_supplicant`, `dhcpcd`, `bluez`), 오디오(`alsa-utils`), 그래픽(Mesa, `kmscube`), 화면(`cage`, `seatd`, `eudev`, `foot`, 폰트 — DejaVu 및 한·중·일 Noto CJK), Qt Quick 및 온스크린 키보드(스트림덱 UI용), 카메라(`libcamera`, `libcamera-ipa`, 시험 도구가 든 `libcamera-tools`), 진단 도구(`evtest`, `grim`). lock 파일의 런타임 패키지 209개 중 208개가 루트에 설치된다(나머지 1개 `busybox-static`은 initramfs에만 들어감). lock 파일에는 빌드 전용 패키지 7개(`src/os/alpine/build-packages`)도 고정돼 있지만, 루트를 만드는 로컬 APK 저장소에서 빠지므로 설치되지 않는다 |
 | USB 이더넷 | 기기 `172.16.42.1`. `busybox-extras` DHCP 서버가 PC에 `172.16.42.2`를 할당한다. 게이트웨이와 DNS는 내려주지 않는다 |
 | SSH | dropbear. `buildImage`의 `ssh.lan` 옵션이 `true`면 모든 인터페이스에서, `false`면 `172.16.42.1:22`에서만 수신(현재 `true`). 덱 설정에서 비활성화해 둔 경우(`/data/toss/settings.json`의 `"ssh": false`) SSH 서버가 뜨지 않는다 — `/etc/conf.d/dropbear`에 넣은 체크가 시작 전에 이를 확인한다 |
 | IP 할당 | `dhcpcd`가 유선(`eth0`)과 무선(`wlan0`)에서 자동으로 받는다 |
 | 로그인 프롬프트 | USB 시리얼(`ttyGS0`). `kiosk.enable`이 꺼져 있으면 화면에도 뜬다(`tf-console-getty`) |
 | 화면 앱 | `kiosk.enable`이면 `/usr/sbin/tf-kiosk`가 `cage`(Wayland 키오스크 컴포지터) 위에서 `kiosk.command`를 실행한다. 사용자 `kiosk`(`seat`, `video` 그룹)로 돌고 종료되면 재시작한다(로그 `/var/log/kiosk.log`). 덱이 절전 중이면(대기 FIFO `/run/toss-standby`가 있으면) 절전이 풀릴 때까지 `cage`를 띄우지 않고 기다린다. 순정 커널로 부팅한 경우에는 아무것도 하지 않는다 |
-| 스트림덱 앱 | `toss.enable`이면 데몬 `/usr/bin/tossd`(Rust 정적 바이너리, 사용자 `tossd`)와 root 헬퍼 `toss-helper`(전원, 절전, SSH 제어)를 서비스로 띄우고, 전원 버튼 입력 장치와 카드 리더 시리얼 포트(`ttyS3`)를 데몬이 열 수 있게 하는 udev 규칙(`70-toss-power-key.rules`, `70-toss-card-reader.rules`)을 넣고, QML 파일은 `/usr/share/toss/ui`에, 실행 스크립트는 `/usr/bin/toss-shell`에 둔다. 데몬 서비스는 `tf-data`(아래 "기기에만 남는 데이터") 이후에 시작한다. 구조는 [03-userland-guide.md](03-userland-guide.md) 3.16절 참고 |
+| 스트림덱 앱 | `toss.enable`이면 데몬 `/usr/bin/tossd`(Rust 정적 바이너리, 사용자 `tossd`)와 root 헬퍼 `toss-helper`(전원, 절전, SSH 제어)를 서비스로 띄우고, 전원 버튼 입력 장치와 카드 리더 시리얼 포트(`ttyS3`)를 데몬이 열 수 있게 하는 udev 규칙(`70-toss-power-key.rules`, `70-toss-card-reader.rules`)과 카메라 옆 LED를 UI 계정이 켤 수 있게 하는 규칙(`70-toss-camera-led.rules`)을 넣고, QML 파일은 `/usr/share/toss/ui`에, 실행 스크립트는 `/usr/bin/toss-shell`에 둔다. 데몬 서비스는 `tf-data`(아래 "기기에만 남는 데이터") 이후에 시작한다. 구조는 [03-userland-guide.md](03-userland-guide.md) 3.16절 참고 |
+| Live2D 모듈 | `toss.enable`과 `toss.live2d`가 모두 켜져 있으면 QML 모듈 `Live2D`(플러그인 `liblive2dplugin.so`, `qmldir`, Framework 셰이더)를 Qt의 기본 QML 경로 `/usr/lib/qt6/qml/Live2D`에 넣는다. 모듈은 Nix가 따로 빌드한다(`nix/build-live2d.sh`). Alpine 패키지를 풀어 만든 sysroot에 clang으로 aarch64 musl용 크로스 컴파일하고, Qt의 `moc`은 기기와 같은 버전이어야 하므로 Alpine의 aarch64 `moc`을 qemu 사용자 모드로 실행한다. 구조는 [03-userland-guide.md](03-userland-guide.md) 3.16절 "Live2D 모듈" 참고 |
 | 장치 관리 | `kiosk.enable`이면 `udev`(터치 입력을 읽는 libinput이 요구)와 `seatd`(디스플레이·입력 장치를 컴포지터에 전달)를 켠다 |
 | 첫 부팅 | 루트 파일시스템을 파티션 크기에 맞게 확장 |
 | 사운드 | `alsa` 서비스가 믹서 상태(`/var/lib/alsa/asound.state`)를 복원. 기준 테스트음 `/usr/share/sounds/tossfront/reference.wav` |
@@ -538,7 +568,7 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 | 펌웨어 | `/lib/firmware/brcm/` (순정 이미지에서 추출) |
 | 유틸리티 | `reboot-mode`, `i2c-read` (`src/os/tools/`, libc 없이 빌드) |
 | 시계 | `ntp.enable`이면 busybox `ntpd` 서비스를 켠다. 시간대는 `/etc/localtime`(nixpkgs tzdata에서 복사). RTC는 UTC 기준 |
-| 이미지 크기 | 내용의 1.25배 + 64MB를 16MB 단위로 올림한 크기(현재 768MB). 첫 부팅 시 파티션 끝까지 확장된다 |
+| 이미지 크기 | 내용의 1.25배 + 64MB를 16MB 단위로 올림한 크기(현재 784MB). 첫 부팅 시 파티션 끝까지 확장된다 |
 
 ### 저장소 구조
 
@@ -546,14 +576,16 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 |---|---|---|
 | `flake.nix`, `flake.lock` | 이미지 옵션(`buildImage` 호출)과 개발 툴체인 devshell | 추적 |
 | `.cargo/config.toml` | `cargo` 출력을 `dist/cargo/`로 보내는 설정. Nix 빌드에는 영향이 없다 | 추적 |
-| `nix/` | 이미지 빌드 정의. `build.nix`가 `buildImage` 함수를 제공하고, 입력 재료는 `inputs.nix`(Alpine 패키지, 순정 추출물), 커널과 디바이스 트리는 `kernel.nix`에 정의(`build-rootfs.sh`, `build-initramfs.sh`가 루트와 initramfs 생성). PC 프로그램 패키지 `toss-connector.nix`, NixOS 모듈 `nixos-module.nix`, 모듈 테스트 `module-check.nix`도 여기 포함 | 추적 |
-| `src/os/` | initramfs, 루트 설정, 패키지 목록과 lock 파일, 커널 설정·디바이스 트리·드라이버, 기기용 유틸리티 | 추적 |
-| `src/app/` | 스트림덱 앱: 데몬(`tossd/`, Rust), UI(`ui/`, QML), 기기 배치 파일(`rootfs/`), 덱–PC 프로토콜(`proto/`), 리소스 측정(`meter/`), PC 커넥터(`host/`) | 추적 |
+| `nix/` | 이미지 빌드 정의. `build.nix`가 `buildImage` 함수를 제공하고, 입력 재료는 `inputs.nix`(Alpine 패키지, 순정 추출물, Cubism Core와 Framework, libfacedetection), 커널과 디바이스 트리는 `kernel.nix`에 정의(`build-rootfs.sh`, `build-initramfs.sh`가 루트와 initramfs 생성, `build-live2d.sh`가 Live2D 모듈 빌드). PC 프로그램 패키지 `toss-connector.nix`, NixOS 모듈 `nixos-module.nix`, 모듈 테스트 `module-check.nix`, 어시스턴트 서버 패키지 `toss-assistant.nix`와 NixOS 모듈 `assistant-module.nix`도 여기 포함 | 추적 |
+| `src/os/` | initramfs, 루트 설정, 패키지 목록(런타임 `packages`, 빌드 전용 `build-packages`)과 lock 파일, 커널 설정·디바이스 트리·드라이버, 기기용 유틸리티 | 추적 |
+| `src/app/` | 스트림덱 앱: 데몬(`tossd/`, Rust), UI(`ui/`, QML), Live2D QML 모듈(`live2d/`, C++. 얼굴 추적 `FaceTracker` 포함), 기기 배치 파일(`rootfs/`), 덱–PC 프로토콜(`proto/`), 리소스 측정(`meter/`), PC 커넥터(`host/`) | 추적 |
+| `src/server/` | 덱 밖의 서버에서 도는 프로그램. 지금은 어시스턴트 서버(`assistant/`, 파이썬). 진입점과 프로토콜 정본은 `toss_assistant.py`, 얼굴 검출은 `faces.py`, 대화는 `chat.py`, LLM 프로바이더는 `llm/`(`claude_code.py`, `agy.py`)에 있다 | 추적 |
 | `src/scripts/` | 준비·플래싱·접속 스크립트. 공통 유틸리티(기기 주소와 SSH 옵션, 파티션 테이블, 플래싱 도구 래퍼, usage 출력, 확인 프롬프트)는 `lib.sh`에 있음 | 추적 |
 | `docs/` | 문서 | 추적 |
 | `local/archive/` | 버전 고정한 Alpine 패키지 파일. **백업 대상** | 제외 |
 | `local/device/` | 기기 고유 설정. **백업 대상** | 제외 |
 | `local/splash/` | 부팅 스플래시 그림(저작권 문제로 저장소에 두지 않음). **백업 대상** | 제외 |
+| `CubismSdkForNative-*/`, `*.zip` (저장소 루트나 `local/`) | Live2D Cubism SDK(독점 라이선스라 저장소에 두지 않음). 고정한 버전이 사이트에서 내려가면 다시 받을 수 없으므로 백업해 두는 편이 안전하다 | 제외 |
 | `local/backup/`, `local/downgrade/`, `local/loader/` | 기기 이미지 | 제외 |
 | `dist/` | 빌드 결과 링크, 플래싱용 이미지, 증분 빌드용 커널 소스, `cargo` 출력. 지워도 다시 생성 가능 | 제외 |
 | `local/analysis/`, `local/lineage/` | 조사 당시 원자료. 재현에는 불필요 | 제외 |
@@ -565,8 +597,9 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 | `backup.sh [디렉터리]` | 전체 파티션 백업. 기본 경로는 저장소의 `local/backup/`. Read LBA 가능한 상태에서만 시작 |
 | `downgrade.sh [-y] [디렉터리]` | 순정 761 플래싱 (크기와 MD5 검증 → 1회 확인 질문 → `flash.sh`로 7개 파티션 기록). `-y`로 질문 생략 |
 | `stock-to-store.sh`, `extract-firmware.sh` | 순정 이미지에서 추출한 재료를 Nix 스토어에 등록 |
-| `alpine-lock.sh` | Alpine 패키지 lock 갱신(`update`), 아카이브에서 복원(`restore`), 아카이브 무결성 확인(`check`) |
-| `build-all.sh` | 이미지 빌드 (`nix build` + 기기 고유 값 반영) |
+| `cubism-to-store.sh [SDK 폴더 또는 zip]` | Cubism SDK에서 Cubism Core를 꺼내 해시를 대조한 뒤 Nix 스토어에 등록 |
+| `alpine-lock.sh` | Alpine 패키지 lock 갱신(`update`), 런타임 고정은 두고 빌드 전용 패키지만 다시 고정(`build`), 아카이브에서 복원(`restore`), 아카이브 무결성 확인(`check`) |
+| `build-all.sh` | 이미지 빌드 (`nix build` + 기기 고유 값 반영). 재료가 스토어에 없어 실패하면 `stock-to-store.sh`, `alpine-lock.sh restore`, `cubism-to-store.sh`를 실행하고 한 번 다시 시도 |
 | `make-userdata.sh` | 공통 루트 이미지에 `local/device/rootfs/`를 얹어 `dist/userdata.img` 생성 |
 | `make-boot.sh`, `splash.py` | 부트 이미지에 `local/splash/`의 스플래시 그림을 덧붙여 `dist/boot.img` 생성(2.6절의 "부팅 스플래시") |
 | `deploy.sh [-y] [boot] [recovery] [userdata]` | 빌드부터 플래싱·재부팅까지 일괄 실행. 1회 확인 질문(`-y`로 생략) |
@@ -590,10 +623,13 @@ arm64 `defconfig`에서 다른 SoC 지원을 모두 끄고 모듈 빌드를 없�
 | initramfs (`src/os/initramfs/init`) | `src/scripts/deploy.sh boot recovery` | 두 커널이 같은 initramfs를 쓴다(복구용에는 재생기 `splash-play`만 빠진다) |
 | 부팅 스플래시 (`flake.nix`의 `splash`, `local/splash/`의 그림) | `src/scripts/deploy.sh boot` | 그림만 바꾸면 Nix 빌드 없이 `make-boot.sh`만 다시 묶는다 |
 | 패키지 목록 (`src/os/alpine/packages`) | `src/scripts/alpine-lock.sh update` → `src/scripts/deploy.sh userdata` | **기기에서 직접 바꾼 파일은 모두 초기화된다** |
+| 빌드 전용 패키지 목록 (`src/os/alpine/build-packages`) | `src/scripts/alpine-lock.sh build` → `src/scripts/deploy.sh userdata` | 위와 동일. 같은 소스 패키지의 런타임 패키지와 버전이 다르면(예: 미러의 `qt6-qtbase-dev`가 고정된 `qt6-qtbase`보다 새로우면) 헤더와 라이브러리가 어긋나므로 `build`가 실패한다. 이때는 `update`로 함께 올린다 |
 | 루트 설정 (`src/os/rootfs/`), 이미지 옵션 (`flake.nix`의 `buildImage` 인자), 기기 고유 값 (`local/device/rootfs/`) | `src/scripts/deploy.sh userdata` | 위와 동일 |
-| 스트림덱 앱 (`src/app/`) | `src/scripts/deploy.sh userdata` | 위와 동일. 개발 중에는 `src/scripts/app-push.sh`로 플래싱 없이 테스트 가능 |
+| 스트림덱 앱 (`src/app/`) | `src/scripts/deploy.sh userdata` | 위와 동일. 개발 중에는 `src/scripts/app-push.sh`로 플래싱 없이 테스트 가능(Live2D 모듈은 올리지 않는다. [03-userland-guide.md](03-userland-guide.md) 3.16절 "Live2D 모듈") |
 
 커널 설정을 바꾸면 루트 이미지도 다시 빌드된다(내장 모듈 목록이 루트에 들어가기 때문). 이때는 `src/scripts/deploy.sh`로 전체를 올리는 편이 맞다.
+
+**새로 만든 파일은 플래싱 전에 git 인덱스에 올린다**(커밋하지 않을 때도 최소한 `git add -N <파일>`). flake는 git이 추적하는 파일만 빌드에 넣으므로 인덱스에 없는 새 파일은 경고 없이 이미지에서 빠진다. `app-push.sh`는 작업 트리의 UI 폴더를 그대로 복사하므로 푸시로 시험할 때는 이 문제가 보이지 않는다.
 
 ### 커널 수정 중 증분 빌드
 
@@ -718,6 +754,30 @@ src/scripts/tf-ssh.sh --reboot recovery
 | 덱 금고와 웹페이지 버튼 | 단위·통합 테스트(2026-11-19): 데몬 48개(금고의 암호화 저장과 권한, 허용·거절·busy, 가짜 토큰 주소로 발급·재사용·갱신·거절, 화면 질문을 거치는 호스트 요청, 사이트 아이콘 후보 선택과 보관, 웹페이지 주소 검사), PC 70개(가짜 Discord IPC, 웹페이지 주소 검사), 프로토콜 11개 통과. Nix로 데몬을 기기 타깃으로 빌드(TLS의 C 코드를 clang으로 교차 컴파일). PC에서 덱 데몬과 커넥터를 실제로 띄워 페어링 → `toss-connector discord set`(덱 화면 질문에 `ALLOW`) → 상태 조회 → `check`(승인 전이라 `not_linked`) → 허용 해제 → `forget`, 웹페이지 아이콘 버튼 두 개의 사이트 아이콘(PNG) 가져오기를 확인. 비밀 값은 덱 파일, PC 설정 디렉터리, 로그 어디에도 평문으로 남지 않음. **이 줄에서 확인하지 못한 것**: 기기에서의 동작 전부(덱 화면의 다이얼로그·설정·위젯, 기기의 HTTPS), 실제 Discord 앱과 토큰 주소를 거친 승인·인증, PC 브라우저로 웹페이지 열기 |
 | Discord 음소거 명령 | 실기기(2026-11-19): 사용자가 덱 금고에 실제 Discord 앱 키를 저장하고 승인해, 덱이 Discord 토큰 주소에서 토큰을 발급받았다(기기의 HTTPS와 덱 화면의 허용 질문 포함). 커넥터의 Discord 상주 연결로 마이크·헤드셋 음소거 명령을 만들어 덱 스위치 위젯 2개에 연결했고, Discord 단축키와 CLI로 바꾼 상태가 덱 표시등에 곧바로 반영되는 것을 화면 캡처로 확인. PC 단위 테스트 72개 통과. **확인하지 못한 것**: Discord 앱 재시작 뒤 재연결, 토큰 만료(7일) 뒤 다시 빌리는 흐름 |
 | Spotify 연동 | 단위·통합 테스트(2026-11-19): 덱 데몬 54개(Spotify 금고 규칙, 재생 정보 변환, 버튼 → API 요청, 가짜 API 서버로 토큰 갱신·앨범 아트·제어 결과), PC 75개(승인 주소, 콜백의 `state` 검사). PC에서 덱 데몬과 커넥터를 띄워 키 저장 → 승인 주소 → 위조·재사용 콜백 거절 → 올바른 콜백의 승인 코드가 덱에 전달되어 실제 Spotify 토큰 주소에 교환 요청(가짜 키라 거절됨) → Spotify 미디어 위젯의 상태 전달까지 확인. **확인하지 못한 것**: 실제 Spotify 계정으로 로그인한 뒤의 조회·제어와 덱 화면 표시 |
+| Live2D 모듈 | 2026-12-15 기기에서 확인했다. Cubism SDK 5-r.5의 실험판 Linux arm64 Core를 musl에 그대로 링크한 모듈로 사용자가 준비한 VTube Studio 모델(Cubism 5.0, moc3 버전 5)을 읽었다. 런타임이 보고한 Core 버전은 6.0.1이다. 모델은 drawable 617개, 파라미터 279개이고, 텍스처는 원본 8192에서 4096×4096과 2048×4096으로 줄여 썼다. 읽는 데 약 8.8초가 걸렸다(대부분 PNG 디코드와 밉맵 생성). 전신은 약 55fps(업데이트 8.6ms, 그리기 7.6ms, 프로세스 RSS 304MB), 상반신으로 확대하면 약 53fps(업데이트 9.4ms, 그리기 7.6ms)였다. 눈 깜빡임, 호흡, 물리, 시선 추적이 동작하고 클리핑 마스크까지 바르게 그려지는 것을 화면 캡처로 확인했다. **확인하지 못한 것**: 원본 8192 텍스처, 모션과 표정(아직 재생하지 않는다) |
+| 화면 모드와 어시스턴트 모드 | 기기에서 확인했다. 상단바의 모드 버튼으로 모드 목록을 열어 어시스턴트 모드를 고르자 페이지 자리에 Live2D 모델이 뜨고, 덱 모드를 고르자 위젯 페이지로 돌아왔다. 모델은 `local/device/rootfs/usr/share/toss/live2d/`에 둔 모델 4개(텍스처를 절반 크기로 줄임)를 userdata 이미지로 넣었다. 실제 UI 프로세스 안에서 약 45~49fps로 그려졌고(아래 줄의 30fps 제한을 두기 전), 모델을 읽는 시간은 부팅 후 처음(디스크 캐시가 빈 상태) 약 8.3초, 그 뒤로는 약 2.5~3.6초였다. 읽는 동안 UI가 멈추지 않았다(작업 스레드에서 읽기). UI 프로세스의 RSS는 약 300~312MB였고 덱과 어시스턴트 모드를 네 번 오가는 동안 늘지 않았다. 어시스턴트 모드를 떠나면 그리기가 멈췄다. 고른 모드는 `/data/toss/settings.json`의 `mode`에 저장되어 UI가 다시 떠도(절전에서 깨어날 때 UI를 다시 띄운다) 재부팅해도 유지됐다. 데몬 단위 테스트에 모드 저장과 잘못된 이름 거절을 보는 테스트를 더했다 |
+| Live2D 그리기 제한(30fps)과 모델 선택 | 기기에 구워 확인했다. `Live2DView`에 초당 최대 프레임(`maxFps`, 기본 30)을 넣고, GUI 스레드의 타이머가 그 간격으로 다시 그리게 했다. 어시스턴트 모드에서 30.3fps로 일정했고, UI 프로세스(`qmlscene`)가 전체 CPU의 약 10%를 썼다. 프레임마다 업데이트 약 8.4ms, 그리기 약 8.8ms였다. 설정의 `ASSISTANT` → `Model`에 덱의 모델 폴더 4개가 나오고, 어시스턴트 모드인 채로 다른 모델을 고르자 약 2.4초 만에 바뀌었다. 고른 모델은 `/data/toss/settings.json`의 `assistant_model`에 저장되어 화면 모드처럼 UI가 다시 떠도, 재부팅해도 유지됐다. 데몬 단위 테스트에 모델 이름 저장과 거절을 보는 테스트를 더했고 71개가 통과했다 |
+| 앞면 카메라 두 개 | 2026-12-15 기기에 구워 확인했다. 부팅하면 두 OV5675가 모두 프로브되고 `/dev/media0`(ISP0), `/dev/media1`(ISP1)이 생긴다(서브디바이스 10개). 센서 모드 1296×972 → ISP → selfpath YUYV 640×480을 두 카메라 각각에서 29.97fps로 받았다(Alpine `v4l-utils`의 `media-ctl`, `v4l2-ctl`을 `/tmp`에 임시로 복사해 시험. 이미지에는 없다). 영상 내용은 바르지만 자동 노출과 화이트 밸런스가 없어 어둡고 녹색을 띤다(노출 최대 2016, 아날로그 게인 1024, 디지털 게인 2048을 손으로 줌). 영상은 세로 화면에 대해 90도 돌아가 있다. 두 번째 DSI를 켠 뒤에도 화면이 정상이었다. 부팅 직후 칩 ID 읽기 실패는 PWDN 레귤레이터 입력을 바꾼 뒤 여러 번 재부팅해도 재현되지 않았다 |
+| libcamera로 자동 노출과 화이트 밸런스 | 기기에 구워 확인했다. `libcamera`, `libcamera-ipa`, `libcamera-tools`를 패키지 목록에 넣고 `alpine-lock.sh update`로 다시 고정했다. 런타임 패키지가 200개에서 209개가 됐다(새 패키지 9개, 기존 25개는 Alpine 3.24의 보안 업데이트 빌드로 올라감. 예: `busybox` r31 → r32, `openssl` 3.5.9 → 3.5.10). 빌드 전용 7개는 그대로다. `busybox-static`이 바뀌어 initramfs도 달라졌으므로 세 파티션(boot, recovery, userdata)을 모두 다시 구웠다(userdata 이미지 784MB). `cam -l`이 root와 `kiosk` 사용자 모두에서 두 카메라(`/base/i2c@ff120000/camera@10`, `…/camera@36`)를 보여 줬다. `cam`으로 640×480 YUYV를 받으니 약 29.8~29.9fps였고, 자동 노출이 검은 첫 프레임에서 약 60프레임 안에 장면이 보이는 밝기까지 맞췄으며, 자동 화이트 밸런스가 녹색 기운을 없앴다(추정 색온도 약 4500K). 어두운 시험 방에서는 노출이 30fps의 한계(33.6ms)와 최대 아날로그 게인(16배)에 걸려 아직 조금 어둡다. cam1도 29.9fps로 스트리밍했다(영상은 보지 않음) |
+| 얼굴 추적(덱 안 검출) | 2026-12-15 기기에서 확인했다. 어시스턴트 모드에서 `FaceTracker`가 cam0을 320×240 NV12로 받아 libfacedetection(NEON)으로 120×160 세로 영상에서 얼굴을 찾았고, 모델이 그쪽을 바라봤다. 한 번 검출에 A72에서 약 28ms(240×320은 약 121ms, A53은 A72보다 약 2.5배 느림)라 큰 코어에서 초당 최대 10번 돌린다. 함께 넣은 것: 설정의 `Follow faces` 토글(`/data/toss/settings.json`의 `face_tracking`, 기본 켬), 오른쪽 위의 `TRACKING` 표시등(찾는 중 주황, 찾으면 초록, 오류 빨강), 어시스턴트 화면이 다시 만들어질 때 카메라가 사용 중이면 0.5초 간격으로 10번까지 다시 시도하기. 검출되는 거리와 각도는 좁았다(덱이 위를 보고 있어 천장 조명을 등진 얼굴이 어둡고, 어두운 곳에서는 게인이 최대 16배에 걸렸다. `FrameDurationLimits`로 프레임 길이를 늘리려 했지만 33.6ms에서 늘지 않았다) |
+| 어시스턴트 서버와 원격 검출 | 2026-12-15 기기와 홈서버(Ryzen 3 3200G, GPU 없음)로 확인했다. 덱의 `/etc/tossfront/assistant.json`(`local/device/rootfs/`로 넣음)이 가리키는 서버에 UI가 접속해 1296×972 JPEG(libjpeg 원시 YUV 입력, 품질 80)를 한 장씩 보내고 결과를 받았다. 얼굴이 있을 때 왕복 90~170ms, 찾는 중 약 220ms, 초당 결과 4~6번이었고, UI 프로세스는 CPU를 약 18~25% 썼다(사용자가 정한 허용 지연은 0.3초). 서버에서는 추적이 JPEG 풀기를 포함해 장당 약 37ms, 얼굴이 없는 장의 찾기가 약 150~210ms였다. 두 장을 겹쳐 보내면 왕복이 약 330ms로 늘어 한 장씩 보내는 방식으로 정했다. 연결이 끊기면 덱 안 검출로 돌아가고 3초마다 다시 접속한다. 역광에서 아래로부터 찍힌 안경 쓴 얼굴 한 장으로 비교했을 때 YuNet의 가장 높은 점수는 0.26~0.37, SCRFD det_10g는 0.59~0.74였다([01-findings.md](01-findings.md) 1.5절 "얼굴 검출"). 서버는 임시로 띄운 인스턴스로 시험했고, 상시 서비스로는 아직 올리지 않았다 |
+| 얼굴 위치 다듬기 | 기기에서 확인했다. 검출 결과를 그대로 쓰면 시선이 떨리고 결과마다 멈췄다. One Euro 필터(최소 차단 주파수 0.6Hz, beta 0.4, 미분 차단 주파수 1Hz)로 떨림이 없어졌고, 60Hz 타이머가 필터 속도로 최대 0.2초 앞을 예측해 감쇠 스프링(0.15초)으로 옮기자 결과 사이에도 시선이 계속 움직였다. 사용자가 움직임이 자연스럽다고 확인했다 |
+| 어시스턴트 서버의 Nix 패키지와 NixOS 모듈 | PC에서 확인했다. `nix build .#toss-assistant`가 빌드되고(InsightFace 릴리스 묶음에서 모델 두 개를 꺼냄), 그 실행 파일로 띄운 서버에 시험 영상을 보내 얼굴을 찾았다(점수 0.59~0.70, 추적 약 19ms). 틀린 토큰은 4001로 거절됐다. `nixosModules.toss-assistant`를 켠 NixOS 설정이 기대한 `ExecStart`(`--token-file %d/token`), `LoadCredential`, 방화벽 포트(7881)로 평가됐다. 실제 서버의 NixOS 설정(별도 저장소)에는 아직 넣지 않았다 |
+| 어시스턴트 대화(서버, `claude-code` 프로바이더) | 2026-12-15 PC에서 확인했다. 서버를 얼굴 검출(`faces.py`), 대화(`chat.py`), LLM 프로바이더(`llm/`)로 나눴고, 얼굴 검출의 동작은 그대로다. `claude-code` 프로바이더는 Claude Code를 헤드리스 모드로 하나 띄워 두고 대화하며, Claude Code가 알린 키 출처가 `apiKeySource: "none"`이라 API 키가 아니라 사용자의 구독 로그인으로 답한 것을 확인했다. 모델 `haiku`, 생각 깊이 `low`에서 말을 보내고 첫 문장(`sentence`)이 오기까지 약 0.9초, 짧은 답 전체가 1.4초였다. 프로세스를 새로 띄운 뒤 첫 턴은 약 1.8~2.5초, 그 뒤 턴은 약 0.9초였다. 서버를 다시 띄우자 `state_dir/claude-code.json`에 남긴 세션 ID로 같은 대화를 이어 갔다 |
+| 어시스턴트 대화창(커넥터 웹 콘솔) | 2026-12-15 PC에서 `curl`로 확인했다. `POST /api/assistant/config`로 넣은 설정이 설정 디렉터리의 `assistant.json`에 소유자 전용(0600)으로 저장됐고, 서버에 붙자 대화 기록(`history`)을 받았다. `say`를 보내자 답이 글자 조각으로 들어왔고, `GET /api/assistant?since=<버전>`이 상태가 바뀌는 즉시 돌아왔다. 틀린 토큰은 "토큰이 맞지 않습니다"로 표시됐고, `ws://`가 아닌 주소는 거절됐다. 커넥터 테스트 81개가 통과했다. 웹 콘솔 화면은 브라우저로 보지 않았고 JavaScript 문법 검사만 했다 |
+| 어시스턴트 대화의 NixOS 모듈 옵션 | PC에서 확인했다. `services.toss-assistant.chat`을 켠 NixOS 설정이 평가됐다(Claude Code 토큰의 `LoadCredential`, `HOME=%S/toss-assistant`). 처음 만든 옵션(`chat.provider`, `chat.model`, `chat.effort`, `chat.extraOptions`, 서버의 `--llm`, `--llm-option`)은 나중에 모듈을 다시 쓰면서 없앴다(아래 "어시스턴트 서버 NixOS 모듈 다시 쓰기" 줄). 홈서버에는 아직 올리지 않았다 |
+| 표정과 동작(서버의 감정 태그) | 2026-12-15 PC에서 띄운 시험 서버(모델 `haiku`)로 확인했다. 시스템 프롬프트에 `EMOTION_GUIDE`를 붙이자 LLM이 답에 감정 태그를 붙였다. 슬픈 말에는 `[sad]`로 시작해 답 중간에 `[shy]`로 바뀌었고, `happy`, `excited`, `angry`, `love`, `thinking`도 내용에 맞게 나왔다. 동작 태그는 요청했을 때 나왔다. 태그는 글자 조각, 문장, 대화 기록에서 빠졌고 `emotion` 이벤트로 대화창과 덱 화면(`role` "stage")에 갔다 |
+| 표정과 동작(덱) | 2026-12-15 기기에서 확인했다. 덱을 USB 네트워크로 PC의 시험 서버에 잠시 연결했다. `AssistantLink`가 얼굴 추적과 따로 `role` "stage"로 접속해 감정 이벤트를 받았고, 시험 모델이 표정 파일(모델 폴더의 `*.exp3.json`, 이름은 VTube Studio 단축키 이름)을 바꾸며 기분(표준 얼굴 파라미터)과 고개 동작을 함께 보였다. 표정 파일만으로는 전신 화면에서 변화가 작아 기분을 더했고, 사용자가 "표정이 뚜렷함"으로 확인했다. 고개 동작은 처음 ±14°가 약해 두 배(끄덕임 28°, 도리질 30°, 갸웃 26°)로 키웠고, 들썩임은 모델 전체를 올리는 양이 0.05일 때 지나쳐 0.018로 줄이고 각도도 줄였다. 사용자가 두 가지 모두 알맞다고 확인했다. 답이 끝나고 10초 뒤 평소 얼굴로 돌아간다. 시험 설정은 덱을 공식 이미지로 다시 구워 되돌린다(서버 설정이 다시 홈서버를 가리킨다) |
+| 대화의 모델과 생각 깊이 고정(나중에 바꿈) | 2026-12-15 PC에서 확인했다. 처음에는 NixOS 모듈의 `chat.model`과 `chat.effort`에서 기본값을 없애 반드시 정하게 했고, 둘 중 하나라도 없이 평가하면 오류로 멈췄다. 이 방식은 나중에 없앴다. 지금은 프로바이더, 모델, 생각 깊이를 서버가 실행 중에 바꾸며, Nix에는 처음 값(`chat.default`)만 둔다(아래 "실행 중에 바꾸는 LLM 설정" 줄). 서버가 Claude Code에 `--model`과 `--effort`를 늘 넘기는 것은 그대로다 |
+| 대화의 맥락과 기억 | 2026-12-15 PC에서 띄운 시험 서버(모델 `claude-haiku-5-5`)로 확인했다. 맥락은 Claude Code 세션(`--resume`)으로 이어지고, 길어지면 Claude Code가 자동으로 요약해 줄인다. 대화 초기화만 맥락을 지운다. 새로 넣은 기억은 시스템 프롬프트(기본 설정, 추가 프롬프트, `EMOTION_GUIDE`, `MEMORY_GUIDE`, 기억한 사실 목록)에 들어간다. 이름과 기르는 동물을 말하자 LLM이 `[memo: ...]`를 써서 사실이 `state_dir/memory.json`에 저장됐고, 대화를 초기화한 뒤 이름을 묻자 기억에서 바르게 답했다. 덱 자막 시험의 뒤 턴에서도 이름을 기억하고 있었다. 메모는 글, 문장, 대화 기록, 자막에서 빠진다(스트리밍 중에는 닫히지 않은 메모를 312자까지 들고 있는다). 이때는 기억이 는 답이 끝나면 프로바이더를 `refresh`해 다음 답에서 프로세스를 `--resume`으로 다시 띄웠다. 이 방식은 나중에 없앴고, 지금은 메모 때문에 프로세스를 다시 띄우지 않는다(아래 "계속 띄워 두는 세션과 알림" 줄). "기억 지우기"(`forget`)는 기억만 지우고 맥락은 둔다. **이 시험의 한계**: 이 시험은 대화 초기화로 새 대화를 시작한 덕분에 통과했다. 이때는 같은 대화를 이어 가면 `refresh` 뒤에도 Claude Code가 처음 기록한 시스템 프롬프트를 다시 써서 새 기억이 들어가지 않았다. 나중에 `--system-prompt-snapshot off`로 고쳤다(2.13절, 아래 "추가 프롬프트" 줄) |
+| 덱 자막 | 2026-12-15 기기에서 확인했다. 덱을 PC에서 띄운 시험 서버에 잠시 연결했다. 서버가 태그와 메모를 지운 답의 글자 조각을 덱 화면 연결에도 보내고, 접속 직후에는 만들고 있는 답의 글을 함께 보낸다. `AssistantLink.text`가 글을 모으고 `shell/Live2DStage`가 아래쪽 디스플레이에 띄운다(제목 크기, 줄 바꿈, 화면 높이의 30%까지, 아래 맞춤). 답이 시작되면 뜨고, 답이 끝나고 10초 뒤 표정과 함께 돌아가며 숨고, 답이 없는 동안 화면을 누르면 바로 숨는다. 사용자가 "잘 보임"으로 확인했다. 덱은 이 뒤 공식 이미지로 다시 굽는다(서버 설정이 다시 홈서버를 가리킨다) |
+| 대화창의 모델·기억 표시와 기억 지우기 | 2026-12-15 PC에서 빌드만 확인했다. 커넥터 웹 콘솔의 상태 글에 프로바이더, 모델, 생각 깊이, 기억한 사실 수가 나오고, 확인 창을 거치는 "기억 지우기" 버튼(`POST /api/assistant/forget`)을 더했다. "대화 초기화" 확인 창에는 기억이 남는다고 적었다. `cargo build`가 통과했고 JavaScript 문법 검사만 했다. 브라우저에서 화면은 보지 않았다 |
+| 추가 프롬프트(서버) | 2026-12-15 PC에서 띄운 시험 서버(모델 `claude-haiku-5-5`)로 확인했다. 대화창의 `custom_prompt` 요청으로 캐릭터 설정, 말투, 호칭 같은 사용자 프롬프트를 바꾸며, 서버의 `state_dir/custom-prompt.txt`(최대 8000자)에 저장되어 모든 대화창과 모든 대화에 똑같이 적용된다. 시스템 프롬프트에는 기본 설정(`chat.persona`, `--persona-file`) 바로 뒤, 태그와 기억 규칙 앞에 들어간다. 이름, 반말, 문장 끝에 '냥'을 붙이라는 추가 프롬프트를 넣자 같은 대화의 다음 답부터 그대로 따랐고, 서버를 다시 띄워도 유지됐다. 비우자 파일이 지워지고 말투가 기본으로 돌아왔다(이름은 대화 맥락에 남아 있어 계속 쓰였다). 이 시험은 Claude Code가 이어 가는 대화의 시스템 프롬프트를 바꾸지 않던 문제를 `--system-prompt-snapshot off`로 고친 뒤에 했다(2.13절). 지금은 바꾼 추가 프롬프트를 프로세스를 다시 띄우지 않고 알림으로 전한다(아래 "계속 띄워 두는 세션과 알림" 줄). 바꾸는 커넥터 화면은 아직 만들지 않았다 |
+| `agy` 프로바이더 | 2026-12-15 PC와 홈서버의 agy 1.5.18로 확인했다. Antigravity CLI를 `agy --input-format stream-json --output-format stream-json --model <모델> --effort <깊이> --disable-slash-commands --sandbox [--conversation <ID>] -p=`로 하나 띄워 두고, `{"event":"user","message":{...}}` 줄을 넣어 `step_update`(`agent_response`의 `text_delta`)로 답 조각을, `result`(`status` `SUCCESS`, `conversation_id`)로 턴의 끝을 받는다. 한 프로세스에서 두 턴을 주고받았고, 대화 ID로 대화를 이어 갔으며, `--effort`가 따로 적용됐다. 시스템 프롬프트 옵션이 없어 새 대화의 첫 메시지로 설정을 넣고 그 답은 버린다. 도구를 골라 끄는 옵션이 없어 `--sandbox`, 빈 작업 폴더, 설정 메시지의 지시로 막는다(권한을 묻는 도구 호출은 승인할 사람이 없어 실행되지 않는다). 처음에는 도구를 모두 쓰지 말라고 지시했고, 나중에 웹 검색만 허용했다(아래 "웹 검색과 출처 목록" 줄). 모델 목록은 `agy models`에서 읽는다. PC에서 띄운 서버(`gemini-4-neon`, `low`)에서 설정을 넣어 새 대화를 시작하는 데 약 8초, 미리 띄운 프로세스의 첫 답 조각까지 약 4.5~6초였다(`claude-code`는 약 0.9~1초) |
+| 계속 띄워 두는 세션과 알림 | 2026-12-15 PC에서 띄운 서버(`claude-haiku-5-5`, `gemini-4-neon`, `low`)로 확인했다. 두 프로바이더 모두 프로세스 하나를 계속 띄워 두고(`StreamProvider`) 세션 ID를 `state_dir/<이름>.json`에 남긴다. 서버를 띄우면 쓰는 프로바이더를 미리 띄우고, 프로세스는 처음 쓸 때, 모델이나 생각 깊이를 바꿀 때, 죽었을 때만 다시 띄우며 그때도 세션을 잇는다. 메모가 늘어도 다시 띄우지 않고, 추가 프롬프트 변경과 기억 지우기는 다음 사용자 말 앞에 숨은 알림(`[시스템 알림: ...]`, `[사용자의 말]`)으로 전한다. 어느 변경까지 알렸는지는 프로바이더마다 `state_dir/llm.json`(`versions`, `applied`)에 남긴다. `claude-code`가 프로세스를 다시 띄우지 않은 채 알림으로 받은 추가 프롬프트를 따랐다. 이전의 `refresh`(프로세스를 내렸다가 다시 띄우기)는 없앴다 |
+| 실행 중에 바꾸는 LLM 설정 | 2026-12-15 PC에서 띄운 서버로 확인했다. 대화창의 `llm_config` 요청(`provider`, `model`, `effort`. 빠진 값은 유지)으로 바꾸며 `state_dir/llm.json`에 저장되어 모든 대화창에 적용되고, 서버는 `llm` 메시지(지금 설정과 고를 수 있는 프로바이더·모델·생각 깊이 목록)를 보낸다. `history.llm`도 같은 모양이다. `agy`로 바꾸자 새 대화를 시작하며 최근 대화 기록(마지막 20개, 각각 300자까지)을 받아 앞서 나눈 맥락(이름, 이야기하던 주제)과 추가 프롬프트를 이어 갔다. `claude-code`로 돌아가자 같은 세션을 이어 갔다. 추가 프롬프트를 지우자 `agy`가 기본 설정대로 답했다. 서버를 다시 띄우자 저장된 프로바이더(`agy`)를 미리 띄워 그 대화를 이어 갔다. "대화 초기화"는 모든 프로바이더의 세션을 지운다. 커넥터는 `llm` 메시지를 받으면 상태 글을 바로 바꾼다. 프로바이더 등을 고르는 커넥터 화면은 아직 만들지 않았다 |
+| 어시스턴트 서버 NixOS 모듈 다시 쓰기 | 2026-12-15 PC에서 평가로 확인했다. 서버 옵션은 `--llm-config <JSON 파일>`(`providers`: 프로바이더마다 `binary`, `claude-code`는 선택으로 `token_file`. `default`: 처음 값) 하나로 바꿨고, 없으면 대화를 끈다. 모듈은 `user`(로그인한 기존 계정으로 실행하고 `HOME`과 쓰기 허용을 그 홈으로 둔다. 그 계정의 Claude Code와 agy 로그인을 쓴다), `chat.claudeCode.{enable,package,tokenFile}`, `chat.agy.{enable,package,binary}`, `chat.default.{provider,model,effort}`를 둔다. `user`가 없으면 `DynamicUser`로 돌며 `claude-code`는 `tokenFile`이 있어야 하고 `agy`는 쓸 수 없다(assertion이 막는다). 설정이 평가되고, 만든 JSON이 기대한 모양인 것을 확인했다. 홈서버에는 아직 올리지 않았다 |
+| 웹 검색과 출처 목록 | 2026-12-15 PC에서 확인했다. 두 프로바이더에서 웹 검색과 웹 페이지 읽기만 허용하고 다른 도구는 계속 막는다. `claude-code`는 `--tools WebSearch,WebFetch --allowedTools WebSearch,WebFetch`로 띄운다(`-p` 모드에서는 승인할 사람이 없어 미리 허용한다). Claude Code를 직접 띄워 보니 도구 목록이 정확히 `WebFetch`, `WebSearch`였고, 모델이 `WebSearch`를 불렀으며(그 시험의 답 약 17초), 답 끝에 `Sources:` 링크 목록이 붙었다. `agy`는 도구를 골라 끄는 옵션이 없어 설정 메시지에서 `search_web`과 `read_url_content`만 허용하고 파일, 터미널, 브라우저 조작 도구를 금지한다(`--sandbox`와 빈 작업 폴더는 그대로). `search_web`이 승인을 묻지 않고 실행되었고 답은 약 10초였다. 시스템 프롬프트에 `WEB_GUIDE`(최신 소식, 날씨, 일정, 기억만으로 답하기 어려운 사실은 검색해도 되고, 결과는 링크나 출처를 읽지 않고 짧게 전한다)를 더했다. `chat.py`의 `Aside`가 줄 머리가 `Sources:` 또는 `출처:`인 줄부터 답 끝까지를 대화창(대화창의 `reply`와 대화 기록)에만 보내고, 덱 자막(덱 화면의 `reply`는 이제 따로 보낸다)과 TTS 문장(`sentence`)에서는 뺀다. 표지가 될 수 있는 줄 머리는 줄이 끝나거나 갈릴 때까지 들고 있는다. 서버를 거친 시험(`claude-haiku-5-5`, `gemini-4-neon`, `low`)에서 오늘 날씨를 묻자 검색한 답이 `claude-code` 7.1초, `agy` 11.9초에 왔고, 덱 화면의 글과 문장이 말로 읽을 답과 같았다. `Aside` 단독 시험에서 `...\n\nSources:\n- [a](...)`는 `Sources:` 앞에서 말할 부분이 끝났고, 줄 머리에 쌍점이 없는 "출처는 기상청이에요"는 그대로 남았다 |
 
 ### 확인하지 못한 것
 
@@ -735,6 +795,11 @@ src/scripts/tf-ssh.sh --reboot recovery
 - **root 헬퍼의 드문 경로.** FIFO를 만들 수 없을 때 종료하는 것은 PC의 셸에서 같은 형태의 스크립트로만 봤고, SSH 명령을 전달하지 못했을 때 기록하지 않는 것은 데몬 테스트로만 봤다. (연달아 받은 명령을 순서대로 처리하는 것과 SSH를 열고 닫는 것은 기기에서 확인했다.)
 - **`/data/toss`의 파일을 치워 두는 것(`.bad`)과 깨지지 않게 쓰는 것.** 데몬 테스트로만 봤다(깨진 레이아웃, 페어링 목록, 설정, 덱의 키). 기기에서 전원을 뽑아 보지 않았다.
 - **저장된 AP 삭제의 확인 다이얼로그(`FORGET NETWORK`).** 기기에서 눌러 보지 않았다(잘못되면 저장된 비밀번호가 사라지기 때문이다). 같은 경로로 뜨는 `FORGET DEVICE`와 `REMOVE RACK`은 기기에서 다이얼로그가 뜨고 `CANCEL`로 닫히는 것을 봤다. 세 다이얼로그 모두 실행 버튼은 누르지 않았다.
+- **Live2D 모델의 원본 텍스처.** 시험한 모델은 텍스처를 8192에서 4096 이하로 줄여 썼다. 원본 8192 텍스처를 그대로 읽었을 때의 메모리와 속도는 재 보지 않았다.
+- **어시스턴트 서버의 상시 운용.** 서버는 임시로 띄운 인스턴스로만 시험했다. NixOS 모듈은 평가 결과(`ExecStart`, `LoadCredential`, 방화벽 포트)만 봤고, 실제 서버에서 systemd 서비스로 띄워 재부팅 뒤 자동으로 뜨는지, `LoadCredential`로 넘긴 토큰을 읽는지는 확인하지 않았다.
+- **어시스턴트 대화의 나머지.** 대화는 PC에서 직접 띄운 서버로만 시험했다. NixOS 서비스에서 `user`로 준 계정의 Claude Code와 agy 로그인으로 동작하는지, 고정 사용자 없는 서비스(`DynamicUser`)에서 `claude setup-token`으로 만든 장기 토큰으로 Claude Code가 동작하는지는 확인하지 않았다. 커넥터의 대화창은 `curl`로 API만 확인했고, 웹 콘솔 화면(대화 기록 표시, 자동 스크롤, Enter와 Shift+Enter, 대화 초기화 확인, 모델·생각 깊이·기억 수 표시, 기억 지우기 확인)은 브라우저에서 보지 않았다. Windows의 커넥터에서는 시험하지 않았다. 기억은 짧은 시험 대화로만 확인했다. 대화가 길어져 Claude Code가 맥락을 요약한 뒤의 동작, agy가 긴 대화를 다루는 방식, agy가 지시를 어기고 웹 검색 말고 다른 도구를 쓰려 할 때의 동작, 날씨 말고 다른 질문에서 모델이 검색을 알맞게 쓰는지, 기억 지우기 알림을 받은 뒤 모델이 지운 사실을 실제로 쓰지 않는지, 기억이 100개에 가까워졌을 때 시스템 프롬프트 길이와 답 속도, LLM이 메모를 얼마나 자주 그리고 알맞게 쓰는지는 확인하지 않았다.
+- **새 대화 기능의 홈서버 운용.** 기억, 덱 자막, 추가 프롬프트, `agy` 프로바이더, 계속 띄워 두는 세션과 알림, 실행 중에 바꾸는 LLM 설정은 PC에서 띄운 시험 서버로만 시험했다. 홈서버에서는 아직 이전 시험 인스턴스가 돌고 있어, 새 `toss-assistant`를 올리기 전에는 홈서버에 연결한 덱과 대화창에서 이 기능들이 동작하지 않는다.
+- **표정과 동작의 나머지.** PC에서 띄운 시험 서버로만 시험했고, 홈서버의 `toss-assistant`는 아직 이 버전으로 바꾸지 않았다. 시험 모델 말고 다른 모델에서 표정 이름이 감정별 낱말과 맞는지, 표준 얼굴 파라미터 이름이 다른 모델에서 기분이 어떻게 보이는지는 확인하지 않았다.
 - **키보드가 붙들고 있던 단어를 넣는 것.** `SAVE`나 `ADD`를 누를 때 입력하던 단어가 들어가는지 기기에서 보지 않았다. 지금 기기에는 단어 추천용 사전이 없어, 붙들린 단어가 실제로 생기는지부터 확인하지 못했다.
 
 ## 2.13 겪은 문제와 해결
@@ -776,6 +841,33 @@ src/scripts/tf-ssh.sh --reboot recovery
 | 카드를 인식했다는 알림이 눈에 띄지 않음 | 처음에는 알림을 화면 아래쪽에 띄웠는데, 그 자리에 있던 리소스 미터의 디스플레이와 모양이 비슷해 섞여 보였음 | 화면 가운데에 띄우고 뒤를 살짝 어둡게 덮고 켜진 인디케이터를 붙임(`shell/CardNotice`) |
 | 덱이 절전 중이면 대고 있는 NFC 태그가 반복 실행될 수 있음(코드를 읽다 발견) | 절전 중에는 NFC 확인 간격이 4초로 늘어, 같은 카드를 한 번으로 치는 시간(2초)보다 길었음 | NFC는 같은 카드로 치는 시간을 2초에 그때의 확인 간격(깨어 있으면 1초, 절전 중이면 4초)을 더한 값으로 함. 단위 테스트 추가 |
 | 데몬 테스트 중 Spotify 작업 스레드 테스트(`spotify::tests::the_worker_polls_refreshes_fetches_art_and_reports_actions`)가 가끔 실패 | 테스트의 가짜 HTTP 서버가 요청 본문을 읽지 않고 답한 뒤 소켓을 닫아, 본문이 있는 요청(재생 기기 전환 `PUT` 등)에서 TCP RST가 나가 클라이언트가 응답을 받지 못함 | 답하기 전에 `Content-Length`만큼 본문을 읽게 함. 전체 테스트 25회 중 실패가 2회에서 0회로 |
+| Cubism Framework 한 곳(`CubismClippingManager.tpp`에서 `csmVector`에 `NULL` 대입)이 컴파일되지 않음 | musl은 C++에서 `NULL`을 `nullptr`로 정의한다(glibc는 `__null`) | musl 헤더를 먼저 읽힌 뒤 `NULL`을 `__null`로 다시 정의하는 헤더를 모든 파일에 강제로 포함(`nix/build-live2d.sh`). SDK 파일은 고치지 않는다 |
+| Framework의 Android GLES 설정으로는 빌드할 수 없음 | Android 설정은 `jni.h`를 요구한다 | HarmonyOS의 GLES3 설정(`CSM_TARGET_HARMONYOS_ES3`)으로 빌드. GLES3 헤더만 쓰고 `jni.h`를 요구하지 않는다 |
+| Live2D 모듈의 `moc` 결과가 기기 Qt와 맞아야 함 | `moc`이 만든 코드는 Qt 버전에 묶이는데, nixpkgs의 Qt는 기기의 Alpine Qt(6.11.1)와 버전이 다를 수 있다 | sysroot에 풀어 둔 Alpine의 aarch64 `moc`을 Nix 빌드 안에서 qemu 사용자 모드로 실행 |
+| clang이 sysroot의 GCC 설치 디렉터리를 받아들이지 않음 | clang은 GCC 설치 디렉터리에 `crtbegin.o`가 있어야 그 디렉터리로 인정한다 | `crtbegin.o`가 든 `gcc` 패키지를 빌드 전용 패키지에 넣음 |
+| `app-push.sh`로는 잘 되던 새 QML 파일이 구운 이미지에서는 빠짐 | flake는 git이 추적하는 파일만 Nix 스토어로 복사하므로, git 인덱스에 없는 새 파일은 경고 없이 빌드에서 빠진다. `app-push.sh`는 작업 트리를 그대로 복사해서 드러나지 않았다 | 새 파일은 플래싱 전에 최소한 `git add -N`으로 인덱스에 올린다(2.11절) |
+| Live2D 모델을 읽는 몇 초 동안 UI가 멈춤 | 모델 읽기(설정, moc3, 물리, 큰 PNG 디코드)를 모두 렌더 스레드에서 했다 | GL이 필요 없는 부분을 작업 스레드(`std::async`)로 옮기고, 렌더러 생성과 텍스처 업로드만 렌더 스레드에서 한다(`Model::prepare`, `Model::upload`). 읽기 상태는 `status`, `error` 속성으로 알린다 |
+| 두 번째 카메라(cam1)에서 영상이 나오지 않음(`v4l2-ctl`이 멈춤) | 처음에 두 센서를 모두 ISP0에 연결했다. 순정 DT의 엔드포인트를 보면 cam1은 DPHY TX1RX1을 거쳐 ISP1로 들어간다 | cam1을 `mipi_dsi1`(TX1RX1을 수신 PHY로 사용)과 ISP1에 연결. 화면(DSI0)은 그대로 동작한다 |
+| 부팅할 때 가끔 카메라 센서가 칩 ID를 읽지 못함(`failed to find sensor: -5`. 드라이버를 다시 붙이면 성공) | 센서가 IO 전압 도메인 설정 전에 프로브된 것으로 보인다(증명하지 않음). 레귤레이터 기동 지연만으로는 나아지지 않았다 | PWDN 레귤레이터의 입력을 `vcc_1v8`(PMIC. 카메라 핀 도메인 bt656의 전원)로 묶어 PMIC와 IO 도메인 설정 뒤에 프로브되게 함. 여러 번 재부팅해도 재현되지 않았다 |
+| 메인라인 OV5675 드라이버가 기준 클럭을 거부함(`external clock rate … is unsupported`) | 드라이버는 정확히 19.2MHz만 받는데 RK3399의 카메라 클럭 출력으로는 19.16MHz가 가장 가깝다 | ±1%를 받아들이는 커널 패치(`ov5675-xvclk-tolerance.patch`) |
+| libcamera 헤더와 Qt 헤더를 한 파일에서 함께 쓸 수 없음 | libcamera 헤더가 `emit`, `signals` 같은 이름을 쓰는데, Qt는 이 이름을 매크로로 정의한다 | 카메라와 검출 부분(`FaceCamera`)을 Qt를 쓰지 않는 파일(`face_camera.hpp`, `face_camera.cpp`)로 나누고, Qt 쪽(`FaceTracker`)은 그 헤더만 포함 |
+| 덱 안 얼굴 검출이 잡는 거리와 각도가 좁음 | 덱이 위를 보고 있어 천장 조명을 등진 얼굴이 어둡고, 어두운 곳에서는 게인이 최대(16배)에 걸린다. `FrameDurationLimits`로 노출을 늘리려 했지만 libcamera 0.7 rkisp1 자동 노출이 프레임 길이를 33.6ms보다 늘리지 않았다. 덱 CPU로는 120×160보다 큰 입력을 초당 여러 번 돌릴 수 없다 | 노출 보정 +1.5와 히스토그램 평활화를 넣고, 검출을 LAN의 어시스턴트 서버(SCRFD, CLAHE)로 옮길 수 있게 함. 서버가 없을 때는 덱 안 검출을 그대로 쓴다 |
+| 원격 모드에서 지연이 330ms까지 늘어남 | 서버가 느릴 때 두 장을 겹쳐 보내면 서버 앞에 쌓인 만큼 기다린다 | 한 번에 한 장만 보내고 결과를 받으면 다음 장을 보냄(왕복 90~170ms) |
+| 서버의 onnxruntime이 입력 크기를 바꿀 때 느려짐 | 한 세션에서 입력 크기를 바꾸면 onnxruntime이 실행 계획을 다시 세운다 | 용도마다(찾기 320, 찾기 480, 추적 224) 세션을 따로 두고 입력 크기를 바꾸지 않음 |
+| 시선이 떨리고 결과마다 멈췄다 움직임 | 검출 상자가 장마다 조금씩 흔들리고, 결과가 초당 4~6번만 온다 | One Euro 필터로 거르고, 60Hz 타이머가 필터 속도로 예측한 목표로 감쇠 스프링을 써서 옮김 |
+| 어시스턴트 화면을 다시 만들면 카메라를 열지 못함 | 이전 인스턴스가 아직 카메라를 놓지 않았다 | 카메라가 사용 중이면 0.5초 간격으로 10번까지 다시 시도 |
+| clang으로 만든 aarch64 musl 시험 실행 파일이 기기에서 실행되지 않음 | 링크 결과에 ELF 인터프리터가 들어가지 않았다(공유 라이브러리는 영향 없음) | 링크할 때 `-Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1`을 줌 |
+| 서버 성능 측정에서 `-march=native`가 적용되지 않음 | Nix의 gcc 래퍼가 이 옵션을 지운다 | 대상 명령어 집합을 직접 지정 |
+| 기기에서 시험 프로세스를 `pkill -f`로 멈추면 SSH 셸도 끊김 | `pkill -f`가 그 이름이 든 명령줄을 가진 SSH 원격 셸 자신도 찾아 끝낸다 | 시험 프로세스의 PID를 파일에 적어 두고 그 PID로 멈춤 |
+| 일본어 답이 문장으로 나뉘지 않아 `sentence`가 답 끝에 한꺼번에 나옴 | 처음에는 문장 끝을 "마침표·물음표·느낌표 뒤의 공백"으로만 찾았다. 일본어는 `。！？` 뒤에 공백을 두지 않는다 | `。！？`(뒤따르는 닫는 괄호 포함)는 공백 없이도 문장 끝으로 본다(`chat.py`의 `SENTENCE_END`) |
+| Claude Code 안에서 서버를 띄우면 하위 `claude`가 제대로 동작하지 않음 | Claude Code는 자기가 띄운 프로세스에 `CLAUDECODE` 같은 환경 변수를 넘긴다. 이 값이 남아 있으면 하위 `claude`가 자신을 중첩 실행으로 본다 | `claude-code` 프로바이더가 하위 프로세스를 띄울 때 `CLAUDECODE`로 시작하는 변수와 `CLAUDE_CODE_ENTRYPOINT`를 지운다 |
+| 전신 화면에서 표정이 바뀌는 것이 잘 보이지 않음 | 시험 모델의 표정 파일은 눈물, 하트 눈, 별 눈처럼 얼굴의 작은 부분을 켜고 끄는 것이 대부분이다. 전신이 들어오게 작게 그리면 이 차이가 눈에 띄지 않는다 | `Live2DView`에 기분(`mood`)을 더해 감정마다 표준 얼굴 파라미터(입꼬리, 눈웃음, 눈썹, 입 벌림, 볼)를 함께 바꾼다. 표정 파일이 없는 모델에도 쓸 수 있다 |
+| 고개 동작이 약하거나 지나침 | 처음 정한 각도(±14°)는 작은 화면에서 거의 보이지 않았고, 들썩임에서 모델 전체를 올리는 양(0.05)은 너무 컸다 | 기기에서 사용자와 함께 맞춤: 끄덕임 28°, 도리질 30°, 갸웃 26°로 키우고, 들썩임은 올리는 양을 0.018로 줄이고 각도(머리 8°, 몸 5°)도 줄였다 |
+| 태그를 지운 자리에 공백이 두 번 남거나, 공백을 모두 지우면 문장이 나뉘지 않음 | 태그 앞뒤의 공백을 그대로 두면 `안녕 [happy] 반가워`가 공백 두 개로 남는다. 반대로 공백을 모두 지우면 `했어.[sad]그런데`에서 마침표 뒤 공백이 없어 문장 끝을 찾지 못한다 | 태그를 지운 자리에 공백을 하나만 남기고, 앞뒤에 이미 공백이 있거나 글의 맨 앞이면 남기지 않는다(`chat.py`의 `Tags`) |
+| 새 기억과 바꾼 추가 프롬프트가 이어 가는 대화에 쓰이지 않음 | Claude Code는 기본으로(`--system-prompt-snapshot on`) 대화의 첫 요청에서 시스템 프롬프트를 기록해 두고, `--resume`으로 이어 갈 때도 새로 넘긴 `--system-prompt` 대신 그것을 다시 쓴다. 그래서 `refresh`로 프로세스를 다시 띄워도 시스템 프롬프트가 바뀌지 않았다. 앞선 기억 시험은 대화 초기화가 새 대화를 시작해 새 프롬프트가 기록된 덕분에 통과했다 | `claude-code` 프로바이더가 `--system-prompt-snapshot off`를 넘겨, 다시 띄울 때 넘긴 새 프롬프트를 쓰게 한다(`llm/claude_code.py`). 나중에 `refresh`는 없앴고, 지금은 떠 있는 프로세스에 바뀐 설정을 알림으로 전한다. 프로세스를 다시 띄울 때 지금 프롬프트를 쓰는 데에는 이 옵션이 여전히 필요하다 |
+| agy가 `-p` 뒤의 옵션을 프롬프트로 가져감 | agy의 `-p`는 바로 뒤의 낱말을 프롬프트로 가져간다. `-p`를 다른 옵션 앞에 두면 그 옵션이 프롬프트가 된다 | 빈 값을 붙여 `-p=`로 쓰고 명령줄 맨 뒤에 둔다(`llm/agy.py`) |
+| agy의 stream-json 입력 형식을 알 수 없음 | 처음 넣은 입력 줄을 agy가 받지 않았다. agy가 받는 입력 줄의 모양을 미리 알지 못했다 | 잘못된 줄을 넣었을 때 agy가 돌려준 오류 메시지를 보고 `{"event":"user","message":{"role":"user","content":".."}}` 형식을 찾았다 |
+| agy로 새 대화를 시작한 뒤 첫 말에 알림이 또 붙음 | 새 대화의 설정 메시지에 이미 지금의 추가 프롬프트가 들어가는데, 이를 반영한 것으로 기록하지 않아 다음 말에 같은 내용의 알림이 다시 붙었다 | 프로세스를 띄우기 전에 새 대화인지(`was_fresh`)를 보고, 시스템 프롬프트를 새로 받은 경우에는 반영한 것으로 기록한다(`chat.py`의 `mark_applied`) |
 
 화면 문제는 커널이 "정상"이라고 보고하는데 실제로는 까만 경우라 추적이 어려웠다. 패널에 상태를 되묻는 진단을 넣어 "명령은 받았는데 절전에서 못 나온다"는 것을 확인하고, GPIO 상태를 훑어 enable 핀이 입력으로 방치된 것을 찾았다. 진단 요령과 점검 순서는 [01-findings.md](01-findings.md) 1.3절 "화면"에 있다.
 
@@ -804,6 +896,7 @@ src/scripts/tf-ssh.sh --reboot recovery
 | 이더넷과 Wi-Fi를 같은 네트워크에 함께 연결했을 때 | Wi-Fi IP로는 응답하지 않는다(ping도 접속도). 응답이 이더넷으로 나가게 돼 있어서 커널이 "들어온 경로와 나갈 경로가 다르다"며 버린다(`rp_filter`. 버린 수가 카운트되는 것으로 확인). 이더넷 IP로는 닿고, 이더넷을 빼면 Wi-Fi IP가 응답한다. 고치려면 그 검사를 느슨하게 한다(설정 한 줄). 그대로 두었다 ([01-findings.md](01-findings.md) 1.5절) |
 | 덱의 SSH | 설정에서 SSH를 통째로 닫을 수 있다(닫아 두면 플래싱하거나 다시 켜도 닫힌 상태다). 남은 것: 열려 있는 동안에는 여전히 root에 비밀번호가 없고 LAN에서도 접속할 수 있다 — 공개키만 받게 하기(`flake.nix`의 `ssh.authorizedKeys`), 네트워크 쪽만 닫고 USB는 열어 두기(커널에 방화벽을 넣어야 한다), 닫힌 채로 플래싱하기(`deploy.sh`가 SSH 없이 Loader로 보내는 경로: 시리얼 콘솔) |
 | USB 키보드 에뮬레이션 (HID 가젯) | 커널에는 넣었다. 가젯 구성(initramfs)과 테스트는 안 함 |
+| 카메라의 남은 것 | 앞면 OV5675 두 개가 영상을 내보내고, libcamera(rkisp1 파이프라인과 IPA)가 자동 노출과 화이트 밸런스를 맞춘다([01-findings.md](01-findings.md) 1.3절 "카메라", [03-userland-guide.md](03-userland-guide.md) 3.5절 "카메라"). 어시스턴트 모드의 얼굴 추적(`FaceTracker`)이 cam0을 쓰며, 어시스턴트 모드이면서 설정의 `Follow faces`가 켜져 있을 때만 카메라를 켜고 화면 오른쪽 위에 `TRACKING` 표시등을 띄운다(영상 방향은 검출하는 쪽에서 세로로 돌린다). 카메라가 켜져 있는 동안에는 카메라 옆의 실물 LED도 설정의 `Camera light` 밝기로 켠다([03-userland-guide.md](03-userland-guide.md) 3.5절 "카메라 옆 LED"). 남은 것: 프레임 속도(어두운 곳에서는 30fps의 노출 한계와 최대 게인에 걸려 여전히 어둡다. `FrameDurationLimits`로 33~100ms를 요청해도 libcamera 0.7 rkisp1 자동 노출이 프레임 길이를 33.6ms보다 늘리지 않았다. 원인을 찾거나 노출을 직접 다뤄야 한다), OV5675용 libcamera 튜닝 파일(지금은 `uncalibrated.yaml`), 부팅 직후 칩 ID 읽기 실패의 정확한 원인 |
 | 카드 리더의 남은 것 | 마그네틱 카드와 NFC 카드(FeliCa, ISO14443-A)로 PC 명령을 실행하는 것까지 동작한다([03-userland-guide.md](03-userland-guide.md) 3.16절 "카드 리더"). 남은 것: NFC는 두 방식을 함께 지원하는 오락실 카드 한 장으로만 시험했다. ISO14443-B와 ISO15693 카드는 감지하지 않는다. 절전 중의 동작은 기기에서 확인하지 않았다. 결제 보안 프로세서의 리셋 선을 장치 트리가 high로 고정해 두어 소프트웨어로 리셋할 수 없다. 접촉식 IC 카드는 다루지 않는다 |
 | 덱 금고 테스트가 가끔 시간 초과 | `server::tests::the_vault_asks_the_screen_and_tells_both_sides`가 전체 테스트를 돌릴 때 25회 중 5~8회 꼴로 시간 초과로 실패한다. 카드 리더 작업 전에도 같은 비율이었던 기존 문제이며 아직 고치지 않았다 |
 | 발열 | 방열 구조가 없는 기기라 전부하에서 70°C를 넘어 스로틀링한다. 평소 부하가 높아지면 최대 주파수를 낮추는 것을 검토 |
@@ -826,4 +919,8 @@ src/scripts/tf-ssh.sh --reboot recovery
 | 온스크린 키보드의 언어 | 영어만 켜져 있다. 랙 이름이나 버튼 라벨에 한글을 쓰려면 한글 자판을 켜야 한다(입력기에 포함돼 있다) |
 | 블루투스 | 상단바에 자리만 있다. 다루지 않는다 |
 | 아이콘 | 필요한 것만 직접 그려 쓴다. 한 세트를 정하지 않았다 |
+| 어시스턴트 모드(Live2D)의 남은 것 | 상단바의 모드 버튼으로 어시스턴트 모드에 들어가면 Live2D 모델이 뜨고, 띄울 모델은 설정 → `ASSISTANT` → `Model`에서 고른다([03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 모드"). 앞면 카메라로 얼굴을 찾아 모델이 바라보는 얼굴 추적도 동작한다([03-userland-guide.md](03-userland-guide.md) 3.16절 "얼굴 추적과 어시스턴트 서버"). PC의 웹 콘솔에서 어시스턴트와 글로 대화하는 1단계도 동작하고, 답의 감정 태그에 따라 표정과 고개 동작이 바뀌며, 답의 글이 화면 아래에 자막으로 뜬다(아래 줄). 남은 것: **모션 파일 재생**(`*.motion3.json`. 시험 모델에는 모션 그룹이 없고 `Scene1.motion3.json` 하나만 있어 아직 틀지 않는다), **입 모양 맞추기**(아래 "어시스턴트 대화의 남은 것"의 3단계), 원본 8192 텍스처의 메모리와 속도 |
+| 어시스턴트 서버의 남은 것 | 서버(`src/server/assistant`)와 Nix 패키지, NixOS 모듈은 있다. 남은 것: **서버에 상시 서비스로 올리기**(지금은 임시로 띄운 인스턴스로 시험했다. 사용자의 서버 NixOS 설정은 별도 저장소에 있다), **카메라 영상 암호화**(지금은 평문 WebSocket(`ws://`)으로 LAN에 영상을 보내고 공유 토큰으로만 접속을 거른다. TLS 등으로 암호화해야 한다), 덱 안 검출의 범위(역광과 어두운 곳) |
+| 어시스턴트 대화의 남은 것 | 1단계(글로 대화)가 동작한다. 대화는 어시스턴트 서버가 맡고(LLM은 사용자가 로그인한 Claude Code 또는 Antigravity CLI. 서버에서 실행 중에 고른다), 대화창은 PC의 커넥터 웹 콘솔에 있다([03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"). 맥락은 서버를 다시 띄워도 이어지고, 대화에서 알게 된 사실은 따로 기억하며, 답의 글은 덱 화면에 자막으로 뜬다. 남은 것: **홈서버에 올리기**(사용자가 서버의 NixOS 설정에서 `services.toss-assistant.user`를 Claude Code와 agy에 로그인한 계정으로 두고, `chat`과 두 프로바이더(`chat.claudeCode.enable`, `chat.agy.enable`)를 켠 뒤 `sudo nixos-rebuild switch`로 적용한다. 그 뒤 다듬은 추가 프롬프트를 넣는다. 홈서버에는 아직 이전 시험 인스턴스가 돌고 있어, 올리기 전에는 기억, 자막, 표정, 추가 프롬프트, 프로바이더 고르기가 홈서버에서 동작하지 않는다), **프로바이더, 모델, 생각 깊이를 고르는 커넥터 화면**(서버는 `llm_config` 요청을 받아 저장하고 `llm` 메시지로 고를 수 있는 목록을 보내지만, 웹 콘솔은 지금 설정을 상태 글에 보여 주기만 한다), **웹 검색의 지연과 켜고 끄기**(검색한 답은 서버를 거친 시험에서 7~12초가 걸렸다. 검색할지는 모델이 정하며, 말마다 또는 설정으로 검색을 켜고 끄는 방법은 아직 없다.), **추가 프롬프트를 바꾸는 커넥터 화면**(서버는 `custom_prompt` 요청을 받아 저장하지만 웹 콘솔에는 아직 고칠 곳이 없다. 웹 콘솔에서 정하고 값은 서버에 두는 방식으로 만든다), **기억을 보고 고치는 화면**(지금은 대화창에 기억한 사실 수만 나오고 "기억 지우기"로 모두 지울 수만 있다. 사실 하나하나를 보고 고치거나 지우는 화면이 필요하다), **2단계: PC에서 음성 합성(TTS)**(Qwen3-TTS 기반 모델을 ONNX로 내보내 Vulkan 백엔드로 돌린다. onnxruntime의 WebGPU 실행 공급자가 Linux에서는 Vulkan, Windows에서는 D3D12를 쓰는지 확인해야 한다. 목소리 모델은 사용자가 직접 학습해 준비한다. 커넥터가 서버의 `sentence`를 받아 합성하고 PC에서 재생하며, Linux(NixOS)와 Windows를 모두 지원한다), **3단계: 덱의 입 모양**(커넥터가 재생 중인 음성의 크기를 덱에 보내 입 모양을 맞춘다. 표정과 고개 동작은 아래 줄에서 먼저 했다), **서버 연결 암호화**(대화창과 서버 사이도 평문 `ws://`다. `wss://`와 TLS를 지원해야 한다), **다른 LLM 프로바이더**(`claude-code`와 `agy` 말고 API 키를 쓰는 프로바이더 등. `llm/`의 `StreamProvider`나 `Provider`로 더한다) |
+| 표정과 동작의 남은 것 | 서버가 답의 감정·동작 태그를 `emotion` 이벤트로 보내고, 덱이 표정 파일, 기분, 고개 동작으로 보여 준다([03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 모드"의 "표정과 동작"). 남은 것: **홈서버의 `toss-assistant`를 이 버전으로 바꾸기**(바꾸기 전에는 덱의 `AssistantLink`가 접속을 거절당하고 3초마다 다시 시도한다), **음성에 맞춘 표정 전환**(지금은 이벤트를 받자마자 바꾼다. 음성 합성이 생기면 이벤트의 `index`로 그 문장을 읽기 시작할 때 바꾼다), **입 모양 맞추기**(위 줄의 3단계), **모션 파일 재생**(`*.motion3.json`. 지금 고개 동작은 직접 계산한 곡선이다), **모델별 감정과 표정 짝짓기**(표정 이름이 감정별 낱말과 맞지 않는 모델을 위해, 모델마다 감정과 표정 파일을 직접 정하는 설정) |
 | PC와의 연결 | 남은 것은 [04-host-link.md](04-host-link.md) 4.13절: 즉시 경로 전환, 덱 자동 찾기, 윈도우·맥, 키 입력 같은 내장 기능. 음량 믹서(앱별 음량·레벨 미터·출력 장치)는 리눅스 PulseAudio/pipewire-pulse만 다루며, 앱 아이콘과 마이크(입력) 쪽은 없다 |

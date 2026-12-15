@@ -1,4 +1,4 @@
-//! 기기 자체 제어: 화면 밝기, 전원 종료, 절전, SSH 활성화/비활성화, 화면 테마, 자동 절전. 화면 설정에서 호출한다.
+//! 기기 자체 제어: 화면 밝기, 전원 종료, 절전, SSH 활성화/비활성화, 화면 테마, 자동 절전, 화면 모드, 어시스턴트 모델과 얼굴 추적. 화면 설정에서 호출한다.
 //!
 //! 데몬은 권한 없는 사용자로 실행되므로 각 작업은 다음 방식으로 처리한다.
 //!   밝기   서비스 시작 시 `src/app/rootfs/etc/init.d/tossd`의 `start_pre`에서 `/sys/class/backlight/*/brightness`의
@@ -14,11 +14,18 @@
 //!          현재 열려 있는지 여부는 설정 파일이 아니라 `dropbear` 프로세스가 실제로 동작 중인지로 판별한다.
 //!   테마   UI가 그리는 방식(다크 모드, 유리 효과). 데몬은 값을 저장하고 `device` 상태의 `look`으로 알려 주기만 하며, 실제로 그리는 것은 UI다.
 //!   자동 절전  연결된 PC가 없을 때 스스로 절전에 들어갈지 여부(`auto_sleep`, 기본 켬). 판단은 `standby.rs`가 한다.
+//!   모드   UI가 보여 줄 화면(`mode`: 덱 `deck`, 어시스턴트 `assistant` 등). 데몬은 이름 형식(`valid_mode`)만 확인해 저장하고 알려 주며,
+//!          어떤 모드가 있는지는 UI가 정한다. 절전에서 깨어나 UI가 다시 떠도 같은 화면으로 돌아오게 하려고 저장한다. 값이 없으면 `deck`이다.
+//!   어시스턴트 모델  어시스턴트 모드에 띄울 Live2D 모델의 폴더 이름(`assistant_model`, `/usr/share/toss/live2d/` 아래). 데몬은 이름 형식(`valid_model`)만
+//!          확인해 저장하고 알려 준다. 폴더가 실제로 있는지는 UI가 확인하며, 없거나 비어 있으면 UI가 이름순 첫 모델을 쓴다.
+//!   얼굴 추적  어시스턴트 모드에서 앞면 카메라로 사람 얼굴을 찾아 모델이 바라보게 할지 여부(`face_tracking`, 기본 켬). 카메라는 UI가 다룬다.
+//!   카메라 LED  카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기(`camera_led`, 0~100%, 0이면 켜지 않음, 기본 `DEFAULT_CAMERA_LED`).
+//!          데몬은 값을 저장하고 알려 주기만 하며, LED는 카메라를 다루는 UI가 켠다.
 //!
 //! 도우미는 FIFO를 열어 둔 채 요청을 순차 처리하므로, 이전 작업이 진행 중일 때 보낸 명령도 누락되지 않고 대기열에서 처리된다.
 //!
-//! 밝기, SSH, 테마, 자동 절전 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
-//! 테마는 데몬이 시작할 때 읽어 두고, UI가 접속하면 `device` 상태로 받아 그대로 적용한다.
+//! 밝기, SSH, 테마, 자동 절전, 모드, 어시스턴트 모델, 얼굴 추적, 카메라 LED 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
+//! 테마, 모드, 어시스턴트 모델은 데몬이 시작할 때 읽어 두고, UI가 접속하면 `device` 상태로 받아 그대로 적용한다.
 //! 화면이 완전히 꺼지면 다시 켤 방법이 없으므로 최저 밝기 하한(`BRIGHTNESS_FLOOR`)을 둔다.
 
 use std::fs;
@@ -33,6 +40,22 @@ use crate::persist;
 
 /// 최저 밝기 비율: 최댓값 대비 비율(최소 1). 이보다 낮게 내려가지 않도록 제한한다.
 const BRIGHTNESS_FLOOR: f32 = 0.04;
+
+/// 저장된 모드가 없을 때의 화면 모드
+const DEFAULT_MODE: &str = "deck";
+
+/// 저장된 값이 없을 때의 카메라 LED 밝기(%). UI의 밝기 곡선에서 전원 표시등과 같은 밝기다
+const DEFAULT_CAMERA_LED: u32 = 50;
+
+/// 모드 이름 형식: 소문자, 숫자, `-`, `_`로 된 1~32자
+pub fn valid_mode(mode: &str) -> bool {
+    (1..=32).contains(&mode.len()) && mode.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// 어시스턴트 모델 이름 형식: 비어 있거나(기본 모델), 경로 구분자와 제어 문자가 없고 `.`으로 시작하지 않는 128바이트 이하의 폴더 이름
+pub fn valid_model(name: &str) -> bool {
+    name.is_empty() || (name.len() <= 128 && !name.starts_with('.') && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control()))
+}
 
 /// UI에 전달하는 기기 상태
 #[derive(Serialize, Clone, PartialEq, Debug, Default)]
@@ -51,6 +74,14 @@ pub struct DeviceState {
     pub look: Look,
     /// 연결된 PC가 없을 때 자동으로 절전에 들어갈지 여부
     pub auto_sleep: bool,
+    /// 저장된 화면 모드
+    pub mode: String,
+    /// 어시스턴트 모드의 Live2D 모델 폴더 이름(비어 있으면 UI가 고른다)
+    pub assistant_model: String,
+    /// 어시스턴트 모드에서 카메라로 얼굴을 따라볼지 여부
+    pub face_tracking: bool,
+    /// 카메라 옆 LED 밝기(0~100%)
+    pub camera_led: u32,
 }
 
 /// 화면 테마: UI의 다크 모드와 디스플레이 유리 반사광 효과. 저장된 값이 없으면 라이트 모드에 유리 효과를 켠다.
@@ -82,6 +113,18 @@ struct Saved {
     /// 자동 절전. 없으면 켜진 것으로 본다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_sleep: Option<bool>,
+    /// 화면 모드. 없거나 형식이 틀리면 `DEFAULT_MODE`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    /// 어시스턴트 모델 폴더 이름. 없거나 형식이 틀리면 빈 문자열
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant_model: Option<String>,
+    /// 얼굴 추적. 없으면 켜진 것으로 본다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    face_tracking: Option<bool>,
+    /// 카메라 LED 밝기(%). 없으면 `DEFAULT_CAMERA_LED`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera_led: Option<u32>,
 }
 
 /// 기본값(`Device::default()`)은 아무 장치도 제어하지 않는다(테스트 환경 또는 백라이트 미지원 환경용).
@@ -102,6 +145,14 @@ pub struct Device {
     look: Mutex<Look>,
     /// 자동 절전 여부(시작할 때 읽고, 바꿀 때마다 저장한다)
     auto_sleep: Mutex<bool>,
+    /// 화면 모드(시작할 때 읽고, 바꿀 때마다 저장한다)
+    mode: Mutex<String>,
+    /// 어시스턴트 모델 폴더 이름(시작할 때 읽고, 바꿀 때마다 저장한다)
+    assistant_model: Mutex<String>,
+    /// 얼굴 추적 여부(시작할 때 읽고, 바꿀 때마다 저장한다)
+    face_tracking: Mutex<bool>,
+    /// 카메라 LED 밝기(시작할 때 읽고, 손을 뗀 값을 저장한다)
+    camera_led: Mutex<u32>,
 }
 
 impl Device {
@@ -133,12 +184,16 @@ impl Device {
         .load_look()
     }
 
-    /// 저장된 화면 테마와 자동 절전 설정을 읽어 현재 값으로 둔다(저장하지 않은 항목은 기본값).
+    /// 저장된 화면 테마, 자동 절전, 모드, 어시스턴트 모델, 얼굴 추적, 카메라 LED 설정을 읽어 현재 값으로 둔다(저장하지 않은 항목은 기본값).
     fn load_look(self) -> Self {
         let saved = self.saved();
         let base = Look::default();
         *self.look.lock().unwrap() = Look { dark: saved.dark.unwrap_or(base.dark), glass: saved.glass.unwrap_or(base.glass) };
         *self.auto_sleep.lock().unwrap() = saved.auto_sleep.unwrap_or(true);
+        *self.mode.lock().unwrap() = saved.mode.filter(|m| valid_mode(m)).unwrap_or_else(|| DEFAULT_MODE.into());
+        *self.assistant_model.lock().unwrap() = saved.assistant_model.filter(|m| valid_model(m)).unwrap_or_default();
+        *self.face_tracking.lock().unwrap() = saved.face_tracking.unwrap_or(true);
+        *self.camera_led.lock().unwrap() = saved.camera_led.unwrap_or(DEFAULT_CAMERA_LED).min(100);
         self
     }
 
@@ -178,6 +233,10 @@ impl Device {
             can_ssh: self.helper.as_ref().is_some_and(|p| p.exists()) && self.ssh_service.as_ref().is_some_and(|p| p.exists()),
             look: *self.look.lock().unwrap(),
             auto_sleep: *self.auto_sleep.lock().unwrap(),
+            mode: self.mode.lock().unwrap().clone(),
+            assistant_model: self.assistant_model.lock().unwrap().clone(),
+            face_tracking: *self.face_tracking.lock().unwrap(),
+            camera_led: *self.camera_led.lock().unwrap(),
         }
     }
 
@@ -192,6 +251,49 @@ impl Device {
 
     pub fn auto_sleep(&self) -> bool {
         *self.auto_sleep.lock().unwrap()
+    }
+
+    /// 얼굴 추적을 켜거나 끄고 저장한다. 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
+    pub fn set_face_tracking(&self, on: bool) -> Result<(), String> {
+        *self.face_tracking.lock().unwrap() = on;
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.face_tracking = Some(on))
+    }
+
+    /// 카메라 LED 밝기(%)를 바꾼다. 100을 넘으면 100으로 줄인다. `keep`이면 저장한다(슬라이더를 끄는 동안에는 저장하지 않는다).
+    pub fn set_camera_led(&self, level: u32, keep: bool) -> Result<(), String> {
+        let level = level.min(100);
+        *self.camera_led.lock().unwrap() = level;
+        if !keep || self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.camera_led = Some(level))
+    }
+
+    /// 화면 모드를 바꾸고 저장한다. 이름 형식이 틀리면 거절한다. 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
+    pub fn set_mode(&self, mode: &str) -> Result<(), String> {
+        if !valid_mode(mode) {
+            return Err(format!("모드 이름이 올바르지 않습니다: {mode:?}"));
+        }
+        *self.mode.lock().unwrap() = mode.into();
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.mode = Some(mode.into()))
+    }
+
+    /// 어시스턴트 모델(폴더 이름)을 바꾸고 저장한다. 빈 문자열이면 UI가 기본 모델을 고르게 한다. 이름 형식이 틀리면 거절한다.
+    pub fn set_assistant_model(&self, name: &str) -> Result<(), String> {
+        if !valid_model(name) {
+            return Err(format!("모델 이름이 올바르지 않습니다: {name:?}"));
+        }
+        *self.assistant_model.lock().unwrap() = name.into();
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.assistant_model = (!name.is_empty()).then(|| name.into()))
     }
 
     /// 화면 테마를 바꾸고 저장한다(`None`인 항목은 그대로 둔다). 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
@@ -280,7 +382,10 @@ mod tests {
     #[test]
     fn brightness_stays_in_range_and_never_goes_black() {
         let (dev, dir) = fake("range", "255\n", "200\n");
-        assert_eq!(dev.state(), DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, auto_sleep: true, ..DeviceState::default() });
+        assert_eq!(
+            dev.state(),
+            DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, auto_sleep: true, mode: "deck".into(), face_tracking: true, camera_led: 50, ..DeviceState::default() }
+        );
         dev.set_brightness(120, false).unwrap();
         assert_eq!(dev.state().brightness, 120);
         dev.set_brightness(0, false).unwrap();
@@ -372,6 +477,49 @@ mod tests {
         assert_eq!(dev.state().look, Look { dark: true, glass: false });
 
         assert!(Device::default().set_look(Some(true), None).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_mode_is_kept_across_a_restart_and_bad_names_are_refused() {
+        let (dev, dir) = fake("mode", "255", "200");
+        assert_eq!(dev.state().mode, "deck");
+        dev.set_mode("assistant").unwrap();
+        assert_eq!(dev.state().mode, "assistant");
+        assert!(dev.set_mode("").is_err() && dev.set_mode("Deck").is_err() && dev.set_mode("../x").is_err());
+        assert_eq!(dev.state().mode, "assistant");
+
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert_eq!(dev.state().mode, "assistant");
+
+        fs::write(dir.join("settings.json"), r#"{"mode": "NOT OK"}"#).unwrap();
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert_eq!(dev.state().mode, "deck");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_assistant_model_is_kept_and_paths_are_refused() {
+        let (dev, dir) = fake("model", "255", "200");
+        assert_eq!(dev.state().assistant_model, "");
+        dev.set_assistant_model("my_model").unwrap();
+        assert!(dev.set_assistant_model("../etc").is_err() && dev.set_assistant_model("a/b").is_err() && dev.set_assistant_model(".hidden").is_err());
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert_eq!(dev.state().assistant_model, "my_model");
+        dev.set_assistant_model("").unwrap();
+        assert!(dev.state().face_tracking);
+        dev.set_face_tracking(false).unwrap();
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert!(!dev.state().face_tracking);
+        assert_eq!(dev.state().camera_led, 50);
+        dev.set_camera_led(20, false).unwrap();
+        assert_eq!(dev.state().camera_led, 20);
+        dev.set_camera_led(300, true).unwrap();
+        assert_eq!(dev.state().camera_led, 100);
+        dev.set_camera_led(10, false).unwrap();
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert_eq!(dev.state().camera_led, 100);
+        assert!(!fs::read_to_string(dir.join("settings.json")).unwrap().contains("assistant_model"));
         let _ = fs::remove_dir_all(&dir);
     }
 

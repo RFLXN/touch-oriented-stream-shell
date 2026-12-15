@@ -356,6 +356,42 @@ impl Shared {
         self.refresh_device();
     }
 
+    /// 화면 모드를 바꾸고 저장한 뒤 UI 클라이언트에 알린다(거절해도 현재 값을 다시 보내 UI를 바로잡는다).
+    pub fn set_mode(&self, mode: &str) {
+        if let Err(e) = self.device.set_mode(mode) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
+    }
+
+    /// 카메라 LED 밝기를 바꾸고(`keep`이면 저장) UI 클라이언트에 알린다.
+    pub fn set_camera_led(&self, level: u32, keep: bool) {
+        if let Err(e) = self.device.set_camera_led(level, keep) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
+    }
+
+    /// 얼굴 추적을 켜거나 끄고 저장한 뒤 UI 클라이언트에 알린다.
+    pub fn set_face_tracking(&self, on: bool) {
+        if let Err(e) = self.device.set_face_tracking(on) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
+    }
+
+    /// 어시스턴트 모델을 바꾸고 저장한 뒤 UI 클라이언트에 알린다(거절해도 현재 값을 다시 보낸다).
+    pub fn set_assistant_model(&self, name: &str) {
+        if let Err(e) = self.device.set_assistant_model(name) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
+    }
+
     /// 화면 테마를 바꾸고 저장한 뒤 UI 클라이언트에 알린다.
     pub fn set_look(&self, dark: Option<bool>, glass: Option<bool>) {
         if let Err(e) = self.device.set_look(dark, glass) {

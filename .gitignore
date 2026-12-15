@@ -5,6 +5,8 @@
 # flake는 git이 추적하는 파일만 Nix 스토어로 복사하므로 여기에 제외된 파일은 빌드 입력으로 유입되지 않는다.
 /local/
 *.zip
+/l2d_final_models/
+/CubismSdkForNative-*/
 *.img
 *.log
 

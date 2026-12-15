@@ -141,6 +141,7 @@ nix develop -c src/scripts/tf-net.sh 'apk update && apk upgrade'
 | 시계 | 부팅 후 네트워크가 연결되면 NTP로 자동 동기화. 시간대는 한국(KST). RTC가 있어 재부팅 시 유지되지만, 백업 배터리가 없어 전원을 뽑으면 2013년으로 초기화된다 — 오프라인 부팅 시 시계가 맞지 않음 |
 | 가상 입력 | `uinput` 사용 가능 |
 | 오디오 | ALSA 카드 `Toss Front` (`hw:0,0`), 스피커 1개. 아래 "오디오" 참고 |
+| 카메라 | 앞면 OV5675 두 개. `/dev/media0`(cam0, ISP0)과 `/dev/media1`(cam1, ISP1), ISP마다 mainpath와 selfpath 비디오 노드. libcamera(`cam`)로 받으며 자동 노출과 화이트 밸런스가 동작한다. 아래 "카메라" 참고 |
 
 입력 장치 번호(`event0` 등)는 바뀔 수 있다. 이름으로 찾으려면: `grep -A4 ilitek_ts /proc/bus/input/devices`
 
@@ -166,6 +167,77 @@ nix develop -c src/scripts/tf-net.sh 'apk update && apk upgrade'
 - 앰프가 켜져 있는 동안 화이트 노이즈가 난다. 재생이 끝나면 0.5초 뒤 앰프 전원을 내린다(`/etc/local.d/20-audio.start`).
 - 스피커가 작아 저음 출력이 약하다. 알림음은 1kHz 전후가 무난하다.
 
+### 카메라
+
+앞면 카메라 두 개가 V4L2 미디어 장치로 잡힌다(커널 쪽 사실과 배선은 [01-findings.md](01-findings.md) 1.3절 "카메라"). 경로는 센서 → MIPI 수신부 → ISP(`rkisp1`) → 비디오 노드다.
+
+| 카메라 | 미디어 장치 | 센서 엔티티 |
+|---|---|---|
+| cam0 | `/dev/media0` (ISP0) | `ov5675 2-0010` |
+| cam1 (초점 모터가 붙은 쪽) | `/dev/media1` (ISP1) | `ov5675 2-0036` |
+
+- 영상은 **libcamera**로 받는다(이미지에 `libcamera`, `libcamera-ipa`, `libcamera-tools` 포함). libcamera의 rkisp1 파이프라인이 미디어 장치의 링크와 형식을 맞추고, rkisp1 IPA가 자동 노출과 자동 화이트 밸런스를 돌린다. OV5675 전용 튜닝 파일이 없어 `uncalibrated.yaml`을 쓴다.
+- 센서 영상은 세로 화면에 대해 90도 돌아가 있다.
+- 앱에서는 어시스턴트 모드의 얼굴 추적(`FaceTracker`)이 cam0을 쓴다. 덱 안에서 검출할 때는 320×240, 어시스턴트 서버로 보낼 때는 1296×972로 받는다(3.16절 "얼굴 추적과 어시스턴트 서버"). 다음 할 일은 [02-progress.md](02-progress.md) 2.15절에 있다.
+
+**카메라 옆 LED**: 앞면 카메라 옆에 초록 LED가 하나 있다. 전원 표시등과 함께 I2C7 `0x64`의 LED 칩 AW2016에 물려 있으며(채널 배선과 레지스터는 [01-findings.md](01-findings.md) 1.3절 "LED"), 직접 작성한 커널 드라이버 `src/os/kernel/drivers/leds-aw2016.c`가 세 채널을 LED 장치로 내놓는다.
+
+| LED 장치 | 실물 | 기본 상태 |
+|---|---|---|
+| `/sys/class/leds/green:power` | 전원 표시등 초록 | 켜짐(`default-state = "on"`) |
+| `/sys/class/leds/green:camera` | 카메라 옆 LED | 꺼짐 |
+| `/sys/class/leds/red:power` | 전원 표시등 빨강 | 꺼짐 |
+
+- 칩은 꺼져 있거나 충전 표시 모드일 때 하드웨어가 전원 표시등 초록을 직접 켜며, 이 모드에서는 다른 채널이 켜지지 않는다. 그래서 드라이버는 부팅할 때 충전 표시 모드를 끄고 전원 표시등 초록을 다시 켠다. 시스템을 끄거나 재부팅할 때는 칩을 원래 모드로 되돌린다.
+- 밝기 범위: 전원 표시등은 0~64다(DT의 `max-brightness`). 64가 충전 표시 모드의 전원 표시등과 같은 밝기이며, 더 큰 값을 쓰면 커널이 64로 줄인다. 카메라 옆 LED는 칩의 최대인 0~255를 그대로 쓰는데, 255는 눈이 부실 만큼 밝다.
+- 얼굴 추적이 카메라를 시작하면 `green:camera`를 설정의 `Camera light` 밝기(0~100%, 기본 50%)로 켜고, 멈추면 끈다(`src/app/live2d/face_camera.cpp`). 설정 값은 제곱 곡선으로 LED 값에 맞추므로 50%가 64(전원 표시등과 같은 밝기), 100%가 255다. 0%로 두면 카메라가 켜져 있어도 LED를 켜지 않는다. 절전에 들어갈 때는 UI가 정리 없이 끝나므로 도우미(`toss-helper`)가 LED를 끈다.
+- `green:camera`의 `brightness`만 udev 규칙(`70-toss-camera-led.rules`)으로 `video` 그룹에 열어 UI 계정 `kiosk`가 쓸 수 있게 한다. 전원 표시등은 root만 바꿀 수 있다.
+
+```sh
+echo 64 > /sys/class/leds/green:camera/brightness
+```
+
+**libcamera로 캡처하기** (확인됨): 시험 도구 `cam`(`libcamera-tools`)을 기기에서 실행한다. 장치 노드가 `root:video` 0660이고 `kiosk` 사용자는 `video` 그룹이라 root와 `kiosk` 모두 쓸 수 있다.
+
+```sh
+cam -l
+```
+
+```sh
+cam --camera=1 --capture=90 --stream=role=viewfinder,width=640,height=480,pixelformat=YUYV --metadata --file=/tmp/cf-#.yuv
+```
+
+- `cam -l`은 두 카메라(`/base/i2c@ff120000/camera@10`이 cam0, `/base/i2c@ff120000/camera@36`이 cam1)를 번호와 함께 보여 준다. `--camera`에는 이 번호를 준다.
+- **값이 선택 사항인 옵션은 `=`로 붙여 써야 한다**(예: `--capture=60`. `--capture 60`처럼 띄우면 값으로 읽지 않는다).
+- `--file`의 `#`는 프레임 번호로 바뀐다. 저장되는 파일 이름에는 libcamera 카메라 번호가 아니라 이번 실행 안의 카메라 순번이 들어간다(`cam0-stream0-…`처럼). `--metadata`를 주면 프레임마다 노출 시간, 게인, 추정 색온도 같은 값을 출력한다.
+- 결과(확인됨): 약 29.8~29.9fps. 자동 노출이 검은 첫 프레임에서 시작해 약 60프레임 안에 장면이 보이는 밝기까지 맞추고, 자동 화이트 밸런스가 녹색 기운을 없앤다(추정 색온도 약 4500K). 그래서 쓸 때는 처음 프레임들을 버리는 편이 좋다. 어두운 방에서는 30fps의 노출 한계(33.6ms)와 최대 아날로그 게인(16배)에 걸려 조금 어둡다. `FrameDurationLimits`로 프레임 길이를 늘려 노출을 더 길게 주려 했지만, 얼굴 추적에서 33~100ms를 요청해도 프레임 길이는 33.6ms에서 늘지 않았다(libcamera 0.7 rkisp1 자동 노출이 이 센서에서 프레임 길이를 바꾸지 않는 것으로 보인다. [01-findings.md](01-findings.md) 1.5절 "얼굴 검출").
+- 저장되는 YUYV 파일은 아래 "V4L2로 직접 받기"의 결과와 같은 형식이라 같은 방법으로 볼 수 있다.
+- `colourGains`가 없다는 경고와 `Could not open any dma-buf provider`가 로그에 찍히지만 무해하다(앞은 색온도를 손으로 정하는 기능, 뒤는 소프트웨어 ISP에만 해당한다).
+
+**V4L2로 직접 받기** (원시 디버깅용): libcamera를 거치지 않고 미디어 장치를 손으로 설정해 받는 방법이다. 이렇게 받으면 자동 노출과 화이트 밸런스가 돌지 않아 영상이 어둡고 녹색을 띤다(아래에서는 아날로그 게인 1024(8배), 디지털 게인 2048을 손으로 준다. 노출은 30fps에서 이미 최대인 2016줄이다). 센서 모드 1296×972를 받아 ISP가 YUYV로 바꾸고 selfpath의 리사이저가 640×480으로 줄이는 이 구성에서 두 카메라 모두 29.97fps가 나왔다(확인됨). 비디오 노드 번호(`/dev/video*`)는 고정하지 말고 `media-ctl -d <미디어 장치> -e rkisp1_selfpath`처럼 엔티티 이름으로 찾는다.
+
+`media-ctl`과 `v4l2-ctl`(Alpine `v4l-utils`)이 필요한데 **이미지에는 들어 있지 않다.** 시험할 때는 같은 Alpine 버전의 `v4l-utils`와 그 라이브러리 패키지를 PC에서 풀어 기기의 `/tmp/v4l/`에 임시로 복사하고 `PATH`와 `LD_LIBRARY_PATH`를 잡았다(재부팅하면 사라진다). 아래는 cam0 기준이다. cam1은 `MD=/dev/media1`, `S="ov5675 2-0036"`으로 바꾼다.
+
+```sh
+export PATH=/tmp/v4l/usr/bin:$PATH LD_LIBRARY_PATH=/tmp/v4l/usr/lib
+MD=/dev/media0; S="ov5675 2-0010"
+M="media-ctl -d $MD"
+V=$($M -e rkisp1_selfpath); SD=$($M -e "$S")
+$M -V "\"$S\":0 [fmt:SGRBG10_1X10/1296x972]"
+$M -V "\"rkisp1_csi\":0 [fmt:SGRBG10_1X10/1296x972]"
+$M -V "\"rkisp1_isp\":0 [fmt:SGRBG10_1X10/1296x972 crop:(0,0)/1296x972]"
+$M -V "\"rkisp1_isp\":2 [fmt:YUYV8_2X8/1296x972 crop:(0,0)/1296x972]"
+$M -V "\"rkisp1_resizer_selfpath\":0 [fmt:YUYV8_2X8/1296x972 crop:(0,0)/1296x972]"
+$M -V "\"rkisp1_resizer_selfpath\":1 [fmt:YUYV8_2X8/640x480]"
+v4l2-ctl -d $SD -c analogue_gain=1024 -c digital_gain=2048
+v4l2-ctl -d $V --set-fmt-video=width=640,height=480,pixelformat=YUYV
+v4l2-ctl -d $V --stream-mmap=4 --stream-count=30 --stream-to=/tmp/f.yuyv
+```
+
+- 기기 안에서 실행하는 명령이다(`src/scripts/tf-ssh.sh`로 접속한 셸, 또는 위 내용을 파일로 올려 `sh`로 실행).
+- `/tmp/f.yuyv`는 640×480 YUYV 프레임(한 장에 614,400바이트)을 이어 붙인 파일이다. PC로 가져와(`tf-ssh.sh --get`) 마지막 한 장을 잘라 보면 된다. 예: `tail -c 614400 f.yuyv > last.yuyv` 후 `ffmpeg -f rawvideo -pixel_format yuyv422 -video_size 640x480 -i last.yuyv last.png`(PC 쪽 도구는 devshell에 없을 수 있다).
+- 센서의 조절 값(`v4l2-ctl -d $SD -l`): `exposure` 4~2016, `analogue_gain` 128~2047, `digital_gain` 1024~4095, 좌우·상하 반전, 테스트 패턴.
+
 ### 없는 것
 
 | 없는 것 | 영향 | 대안 |
@@ -174,6 +246,7 @@ nix develop -c src/scripts/tf-net.sh 'apk update && apk upgrade'
 | X11 | X11 전용 앱 실행 불가 | `xwayland` 패키지 추가 (미검증) |
 | Vulkan | Vulkan 요구 앱/도구 사용 불가 | 없음. GPU 드라이버 미지원 |
 | 컴파일러, Python 등 | 기기 내부 빌드나 스크립트 실행 불가 | PC에서 빌드 후 배포 (3.10절) |
+| `v4l-utils`(`media-ctl`, `v4l2-ctl`) | 미디어 장치를 손으로 설정하는 원시 디버깅을 바로 할 수 없다. 영상을 받는 데는 필요 없다(`cam` 사용) | 필요할 때만 `/tmp`에 임시로 올린다(위 "카메라") |
 
 ### 커널 옵션 추가
 
@@ -333,8 +406,9 @@ PC에 별도 프로그램을 깔지 않고 덱이 USB 키보드로 인식되게 
 | Nix 크로스 컴파일 | `pkgsCross.aarch64-multiplatform-musl.pkgsStatic.<패키지>`로 정적 바이너리 빌드. 동적 링크 산출물은 `/nix/store` 경로를 참조해 Alpine에서 그대로 돌지 않음 | 미검증 |
 | nixpkgs aarch64 패키지 통째 복사 | 바이너리 캐시의 aarch64 빌드를 의존성과 함께 기기 `/nix/store`에 복사하면 동작(glibc 포함). 용량이 커서 테스트용 | 확인됨 (UI 프레임워크 비교 시 사용) |
 | libc 없는 소형 C 바이너리 | `src/os/tools/`의 `reboot-mode`, `i2c-read`가 이 방식. `clang --target=aarch64-unknown-linux-gnu -static -nostdlib -ffreestanding` | 확인됨 |
+| Alpine 라이브러리에 동적 링크하는 C++ (Qt 플러그인 등) | 빌드 전용 Alpine 개발 패키지(`src/os/alpine/build-packages`)를 풀어 sysroot를 만들고 `clang --target=aarch64-alpine-linux-musl --sysroot=…`와 `lld`로 크로스 컴파일. Qt의 `moc`은 sysroot의 aarch64 바이너리를 qemu 사용자 모드로 실행 | 확인됨: Live2D QML 모듈(3.16절 "Live2D 모듈")이 이 방식 |
 
-**이미지에 포함할 바이너리는 PC에서 Nix로 빌드한다.** 기기에서 직접 빌드한 결과물은 재플래싱 시 사라지고 재현도 되지 않는다. 기기 라이브러리에 의존하지 않는 정적 바이너리(Rust, Go, nostdlib C)가 다루기 편하다. Alpine 패키지의 라이브러리(Qt 등)에 동적 링크해야 하는 프로그램은 기기 버전에 맞춰 크로스 컴파일해야 해 번거롭다. 스트림덱 UI를 QML로만 구성한 이유도 이 때문이다.
+**이미지에 포함할 바이너리는 PC에서 Nix로 빌드한다.** 기기에서 직접 빌드한 결과물은 재플래싱 시 사라지고 재현도 되지 않는다. 기기 라이브러리에 의존하지 않는 정적 바이너리(Rust, Go, nostdlib C)가 다루기 편하다. Alpine 패키지의 라이브러리(Qt 등)에 동적 링크해야 하는 프로그램은 기기 버전에 맞춰 크로스 컴파일해야 해 번거롭다. 스트림덱 UI를 QML로만 구성한 이유도 이 때문이다. QML만으로 할 수 없는 Live2D 렌더링은 위 표의 마지막 방식으로 따로 빌드했다(`nix/build-live2d.sh`). 같은 방식으로 다른 C++ 모듈을 더할 때는 필요한 개발 패키지를 `build-packages`에 적고 `src/scripts/alpine-lock.sh build`로 고정한 뒤 `nix/build.nix`의 `sysrootPackages`에 넣는다.
 
 ## 3.11 부팅 시 자동 실행
 
@@ -452,6 +526,10 @@ src/scripts/tf-ssh.sh '/root/myapp'
 8. **카드 리더**: 내장 마그네틱 카드 리더와 NFC 리더(FeliCa, ISO14443-A)로 등록한 카드를 인식해 PC 명령 실행(3.16절 "카드 리더").
 9. **PC 커넥터**: `toss-connector`, 웹 콘솔, NixOS 모듈(설치, 자동 실행, 권한·명령 선언적 관리).
 10. **빌드 및 배포**: 저장소 기준 전체 이미지 재현성 빌드 및 단일 명령 플래싱. 개발 중에는 플래싱 없이 푸시 테스트 가능.
+11. **화면 모드와 Live2D**: 상단바의 모드 버튼으로 덱 모드와 어시스턴트 모드(Live2D 모델)를 오간다. 띄울 모델은 설정에서 고른다. 고른 모드와 모델은 덱에 저장된다. 어시스턴트 모드에서는 앞면 카메라로 사람 얼굴을 찾아 모델이 그쪽을 바라본다. 얼굴은 덱 안에서 찾거나 LAN의 어시스턴트 서버에 맡긴다(3.16절 "UI 구성", "어시스턴트 모드", "Live2D 모듈", "얼굴 추적과 어시스턴트 서버").
+12. **어시스턴트 대화(1단계)**: PC의 웹 콘솔에서 어시스턴트와 글로 대화한다. 대화는 어시스턴트 서버가 LLM(사용자가 로그인한 Claude Code 또는 Antigravity CLI)으로 만들고, 다음 단계는 PC에서의 음성 합성과 덱의 입 모양 맞추기다(3.16절 "어시스턴트 대화").
+13. **표정과 동작**: LLM이 답에 붙인 감정·동작 태그를 서버가 덱에 보내면, 어시스턴트 모드의 모델이 표정을 바꾸고 고개를 끄덕이거나 젓는다(3.16절 "어시스턴트 모드"의 "표정과 동작", "어시스턴트 대화"의 "표정과 동작 태그").
+14. **대화의 기억과 자막**: 대화 맥락은 서버를 다시 띄워도 이어지고, 어시스턴트가 대화에서 알게 된 사실(이름, 취향 등)은 서버가 따로 모아 대화를 초기화해도 기억한다. 답의 글은 어시스턴트 모드 화면 아래에 자막으로 뜬다. 쓸 프로바이더, 모델, 생각 깊이는 서버가 실행 중에 바꾸는 설정으로 두고, 캐릭터 설정은 서버에 저장하는 추가 프롬프트로 정한다(3.16절 "어시스턴트 대화"의 "맥락과 기억", "추가 프롬프트", "LLM 설정", "어시스턴트 모드"의 "자막").
 
 남은 항목은 분야별로 분리해 정리했다:
 
@@ -537,7 +615,7 @@ Wi-Fi가 연결되면 기기가 직접 인터넷에 나가므로 `tf-net.sh` 없
 | 위치 | eMMC `cache` 파티션(384MB, 가용 공간 약 343MB). 순정 안드로이드가 쓰던 파티션이며 이 시스템은 덮어쓰지 않는다(`deploy.sh`는 `boot`, `recovery`, `userdata`만 기록) |
 | 마운트 | 서비스 `tf-data`(`src/os/rootfs/etc/init.d/tf-data`, `boot` 런레벨). 파티션을 이름으로 찾아 fsck 후 `/data`에 마운트하고, 앱 디렉터리 `/data/toss/`를 만들어 데몬 사용자 소유로 넘긴다. 데몬 서비스(`tossd`)는 이 서비스 이후에 시작된다 |
 | 파일시스템 | 기존 ext4를 **그대로** 사용한다(포맷하지 않음). 따라서 안드로이드가 남긴 디렉터리(`backup`, `customer`, `recovery` 등)가 함께 보인다. 건드리지 않으면 된다. 원본 내용은 `local/backup/cache.img`에 있다 |
-| 현재 저장 데이터 | `/data/wifi/wpa_supplicant.conf`(저장된 Wi-Fi AP와 비밀번호), `/data/toss/`(화면 밝기, SSH 활성 여부, 화면 테마(다크 모드, 글래스 효과), 자동 절전 여부를 담은 `settings.json`, 덱 신원 키 `key`와 페어링 호스트 목록 `hosts.json` — [04-host-link.md](04-host-link.md) 4.9절 —, 사용자가 편집한 레이아웃 `layout.json` — 3.16절 "레이아웃 편집", 외부 연동 키를 암호화해 둔 금고 `vault.json`과 그 키 `vault.key`(둘 다 0600) — [04-host-link.md](04-host-link.md) 4.15절, 웹페이지 아이콘 버튼의 사이트 아이콘 `icons/`, 등록한 카드와 카드 ID용 솔트를 담은 `cards.json`(3.16절 "카드 리더")) |
+| 현재 저장 데이터 | `/data/wifi/wpa_supplicant.conf`(저장된 Wi-Fi AP와 비밀번호), `/data/toss/`(화면 밝기, SSH 활성 여부, 화면 테마(다크 모드, 글래스 효과), 자동 절전 여부, 화면 모드, 어시스턴트 모델, 얼굴 추적 여부를 담은 `settings.json`, 덱 신원 키 `key`와 페어링 호스트 목록 `hosts.json` — [04-host-link.md](04-host-link.md) 4.9절 —, 사용자가 편집한 레이아웃 `layout.json` — 3.16절 "레이아웃 편집", 외부 연동 키를 암호화해 둔 금고 `vault.json`과 그 키 `vault.key`(둘 다 0600) — [04-host-link.md](04-host-link.md) 4.15절, 웹페이지 아이콘 버튼의 사이트 아이콘 `icons/`, 등록한 카드와 카드 ID용 솔트를 담은 `cards.json`(3.16절 "카드 리더")) |
 | 추후 추가 대상 | UI 표시 설정(테마, 글래스 효과) — 현재는 미저장 |
 
 - 파일시스템이 손상돼 마운트에 실패하면 서비스가 새로 포맷한다(기존 데이터 소실). 파티션 자체가 없거나 포맷 후에도 마운트에 실패하면 `/data`는 루트 위 디렉터리로 남으며, 이 경우 재플래싱 시 함께 초기화된다. 그 상태에서도 `/data/toss/`는 만들어지므로 앱은 다음 플래싱 전까지 정상적으로 읽고 쓴다.
@@ -576,6 +654,7 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 |---|---|---|---|
 | 데몬 `tossd` | `src/app/tossd/` | Rust. 기기용 정적 바이너리로 크로스 빌드 | `/usr/bin/tossd`, OpenRC 서비스 `tossd`(사용자 `tossd`), 로그 `/var/log/tossd.log` |
 | UI | `src/app/ui/` | 순수 QML (네이티브 코드 없음). Qt Quick이 GPU로 렌더링 | `/usr/share/toss/ui/`, `toss-shell`이 실행 (키오스크가 구동) |
+| Live2D 모듈 | `src/app/live2d/` | C++ QML 플러그인. Cubism Core와 Cubism Native Framework의 OpenGL ES 렌더러로 Live2D 모델을 그린다. 앞면 카메라로 얼굴을 찾는 `FaceTracker`와 어시스턴트 서버의 감정 이벤트를 받는 `AssistantLink`도 들어 있다. 어시스턴트 모드가 쓴다 | `/usr/lib/qt6/qml/Live2D/` (`toss.live2d`가 켜져 있을 때. 아래 "Live2D 모듈") |
 | 기기 배치 파일 | `src/app/rootfs/` | 서비스 스크립트, 런처 스크립트, root 헬퍼 `toss-helper`(전원, 절전, SSH), 전원 버튼과 카드 리더 udev 규칙 | 루트의 동일 경로 |
 | 리소스 측정 | `src/app/meter/` | Rust (`toss-meter`). 덱과 PC가 공용 | 데몬에 내장 |
 | 호스트 프로토콜, PC 커넥터 | `src/app/proto/`, `src/app/host/` | Rust | 덱에는 프로토콜만 데몬에 내장. [04-host-link.md](04-host-link.md) 참고 |
@@ -585,8 +664,12 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 | 기능 | 내용 | 상세 설명 |
 |---|---|---|
 | 위젯 | 미디어 제어(4×2), 음량 믹서(PC의 앱별 음량·레벨 미터·출력 장치, 크기 6종), 리소스 미터(덱 자체 및 PC의 CPU·메모리·GPU·디스크·네트워크·온도, 크기 4종), 랙과 내부 명령 위젯 4종(버튼, 스위치, 단계 노브, 연속 노브), 웹페이지 버튼 2종(일반, 사이트 아이콘) | 아래 "앱과 위젯" |
+| 화면 모드 | 덱 모드(위젯 페이지)와 어시스턴트 모드(Live2D 모델)를 상단바의 모드 버튼으로 오간다. 고른 모드와, 설정에서 고른 어시스턴트 모델은 기기에 저장. 어시스턴트 모드에서는 앞면 카메라로 사람 얼굴을 찾아 모델이 그쪽을 바라본다(덱 안에서 검출하거나, 설정한 경우 LAN의 어시스턴트 서버에 맡긴다) | 아래 "UI 구성", "어시스턴트 모드", "얼굴 추적과 어시스턴트 서버" |
+| 어시스턴트 대화 | PC의 웹 콘솔에서 어시스턴트와 글로 대화(1단계). 대화는 어시스턴트 서버가 LLM(사용자가 로그인한 Claude Code 또는 Antigravity CLI. 서버에서 실행 중에 바꾼다)으로 만들고, 음성 합성과 입 모양 맞추기는 아직 없다. 대화 맥락은 서버를 다시 띄워도 이어지고, 대화에서 알게 된 사실은 대화를 초기화해도 기억한다 | 아래 "어시스턴트 대화" |
+| 자막 | 어시스턴트의 답을 어시스턴트 모드 화면 아래에 글자가 오는 대로 보여 준다. 답이 끝나고 10초 뒤, 또는 답이 없는 동안 화면을 누르면 사라진다 | 아래 "어시스턴트 모드"의 "자막" |
+| 표정과 동작 | 어시스턴트의 답에 나온 감정·동작 태그에 따라 어시스턴트 모드의 모델이 표정을 바꾸고 고개 동작(끄덕임, 도리질, 갸웃, 들썩임)을 한다. 답이 끝나고 10초 뒤 평소 얼굴로 돌아간다 | 아래 "어시스턴트 모드"의 "표정과 동작", "어시스턴트 대화" |
 | 레이아웃 | 페이지당 4×6 타일. 기기에서 직접 편집해 기기에 저장. 초기 레이아웃은 1페이지에 미디어 제어와 리소스 미터(덱 자체 온도, 메모리, 로드) 배치 | 아래 "레이아웃 편집" |
-| 설정 | 화면 밝기, 테마, 글래스 효과, Wi-Fi, SSH 켜고 끄기, 페어링, 외부 연동 키(덱 금고) 상태와 PC별 허용, 레이아웃 편집·초기화, 카드 등록과 삭제, 절전과 자동 절전, 전원 끄기 | 아래 "UI 구성" |
+| 설정 | 화면 밝기, 테마, 글래스 효과, Wi-Fi, SSH 켜고 끄기, 페어링, 외부 연동 키(덱 금고) 상태와 PC별 허용, 레이아웃 편집·초기화, 어시스턴트 모델 선택과 얼굴 추적 켜고 끄기, 카드 등록과 삭제, 절전과 자동 절전, 전원 끄기 | 아래 "UI 구성" |
 | 카드 | 덱에 내장된 마그네틱 카드 리더와 NFC 리더로 카드를 인식해, 카드마다 연결해 둔 PC 명령을 실행(NFC는 FeliCa와 ISO14443-A) | 아래 "카드 리더" |
 | PC 연동 | 페어링된 PC의 재생 정보 표시 및 제어. PC 리소스 사용량 표시. 등록된 명령 실행 및 스위치·노브 조작. PC 브라우저에서 웹페이지 열기. 외부 연동 키를 덱에 보관하고 PC에 토큰만 빌려주기(Discord). PC에서 덱 절전·깨우기 제어, `toss-connector`가 실행되면 덱 깨우기 | [04-host-link.md](04-host-link.md) |
 
@@ -594,11 +677,24 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 
 위에서부터 상단바, 페이지(타일 그리드), 페이지 표시 순이다. 설정과 정보 시트는 상단바 아래로 펼쳐지며 페이지를 덮는다.
 
+**화면 모드**: 상단바 아래 영역은 모드에 따라 바뀐다. 지금 모드는 둘이다.
+
+| 모드 | `id` | 상단바 아래 영역 |
+|---|---|---|
+| 덱 | `deck` | 페이지(타일 그리드)와 페이지 표시. 위의 설명이 이 모드다 |
+| 어시스턴트 | `assistant` | 그 자리에 Live2D 모델(`shell/AssistantStage`, 아래 "어시스턴트 모드") |
+
+- 모드 목록은 `Main.qml`의 `modes`(항목마다 `id`, `name`, `glyph`, `note`)에 있다. 모드를 더하려면 이 목록에 항목을 넣고, 상단바 아래 영역에 그 모드의 화면을 둔다. 모드 버튼과 목록(`shell/ModeMenu`)은 그대로 쓴다.
+- 고른 모드는 데몬이 덱에 저장한다(`/data/toss/settings.json`의 `mode`, 아래 "데몬–UI 통신 프로토콜"의 `mode` 메시지). 어시스턴트 모드에 띄울 모델도 같은 방식으로 저장된다(`assistant_model`, 아래 "어시스턴트 모드"). UI는 `device.mode`를 받아 그 모드로 그린다. 그래서 절전으로 UI가 내려갔다 다시 떠도, 재부팅해도 같은 모드로 돌아온다. 저장된 값이 `modes`에 없으면 덱 모드로 연다.
+- 배치 편집은 덱 모드에서만 한다. 어시스턴트 모드에서 설정의 `Edit layout`을 고르면 덱 모드로 돌아가 편집 모드에 들어간다.
+- 모드 목록, 설정 패널, 인터페이스 정보 시트는 한 번에 하나만 열린다. 하나를 열면 나머지는 닫힌다.
+
 - 상단바의 인터페이스 상태는 텍스트 라벨 없이 아이콘형 인디케이터로 표시한다(왼쪽부터 USB, LAN, WLAN, BT, CORE. CORE는 데몬 연결 상태이며 칩 아이콘이다). 비활성이면 흐린 회색, 활성이면 인디케이터 색상으로 점등된다. 초기엔 LED 옆에 텍스트 라벨을 붙였다가 아이콘형으로 바꿨다(2026-11-16).
 - 상단바 아이콘을 탭하면 해당 인터페이스의 정보 시트(`shell/LinkInfo`)가 상단바 아래로 펼쳐진다. 같은 아이콘을 다시 누르거나 시트 바깥을 누르면 닫히고, 다른 아이콘을 누르면 내용만 전환된다. 열려 있는 아이콘 아래에는 짧은 밑줄이 표시된다. 표시 정보: USB(가젯 상태, 링크, IP, MAC), 이더넷(링크와 속도, IP, MAC), Wi-Fi(연결 AP, 신호 세기와 링크 속도, 대역과 주파수, 보안 방식, IP, MAC), 블루투스(어댑터 존재 여부만 — 미구현), 데몬(연결 상태, 버전, 소켓, 호스트명, IP).
+- 상단바의 인터페이스 아이콘과 설정 버튼 사이에 모드 버튼이 있다. 지금 모드의 아이콘(`kit/Glyph`의 `deck`: 타일 4개, `assistant`: 머리와 어깨)과 아래쪽 화살표(`down`)를 그린다. 누르면 모드 목록(`shell/ModeMenu`)이 상단바 아래로 펼쳐지고, 열려 있는 동안 버튼은 반쯤 눌린 상태를 유지한다. 목록의 줄마다 모드 이름과 설명이 있고, 지금 모드의 줄은 버튼이 반쯤 눌린 채 인디케이터가 켜진다. 줄을 누르면 그 모드로 바뀌고 목록이 닫힌다. 바깥을 누르거나 모드 버튼을 다시 눌러도 닫힌다. 데몬과 연결이 끊겨 있는 동안에는 열리지 않는다.
 - 상단바 오른쪽 끝 설정 버튼(정사각형, 48×48px)은 터치 영역이 버튼 외형보다 넓다(위쪽과 오른쪽은 화면 끝까지). 누르면 설정 패널이 열리고, 열려 있는 동안 버튼은 토글 버튼처럼 반쯤 눌린 상태를 유지한다. 다시 누르면 닫힌다. 데몬과 연결이 끊겨 있는 동안에는 눌러도 열리지 않는다.
 - 설정 패널(`shell/SettingsPanel`)은 상단바 아래 전체를 덮는다. 랙 형태가 아니라 설정 화면 전용 레이아웃이다: 상단에 제목 `SETTINGS`, 그 아래에 섹션(`SettingsSection`: 인쇄된 라벨과 연한 배경면)이 쌓이고, 섹션 내 각 행(`SettingsRow`)은 왼쪽에 이름과 설명, 오른쪽에 컨트롤이 배치된다. 행 전체가 터치 영역이다. 초기에는 위젯 프레임(나사 포함)에 위젯 스타일 버튼을 넣었다가, 설정 화면답지 않아 개편했다(2026-11-16). 패널은 위치가 이동하지 않고 위에서 아래로 블라인드가 열리듯 펼쳐진다(`Theme.tPanel`, 220ms). 헤더와 뒤로가기 버튼, 콘텐츠 영역, 펼침 애니메이션은 추가 시트와 공용 프레임(`shell/DropPanel`, 그 베이스 `shell/DropSheet`)을 쓰며, 첫 화면 설정 목록은 `shell/SettingsMain`에 있다. 패널을 눌러도 아래 페이지로 터치가 통과하거나 스와이프되지 않는다.
-- **데몬과 연결이 끊기면 열려 있던 오버레이가 모두 닫힌다**: 설정 패널, 확인 다이얼로그, 편집 모드(추가 시트와 이름 변경 다이얼로그 포함). 연결이 끊긴 동안에는 아무리 눌러도 데몬에 전달되지 않으므로 조작 가능한 것처럼 보이는 화면을 남기지 않는다. 연결 끊김 화면(`shell/LinkLost`)이 페이지를 덮고, 설정 버튼은 재연결될 때까지 동작하지 않는다. 인터페이스 정보 시트는 끊긴 상태에서도 열린다(데몬 연결 상태를 그곳에서 확인하기 때문).
+- **데몬과 연결이 끊기면 열려 있던 오버레이가 모두 닫힌다**: 설정 패널, 모드 목록, 확인 다이얼로그, 편집 모드(추가 시트와 이름 변경 다이얼로그 포함). 연결이 끊긴 동안에는 아무리 눌러도 데몬에 전달되지 않으므로 조작 가능한 것처럼 보이는 화면을 남기지 않는다. 연결 끊김 화면(`shell/LinkLost`)이 페이지를 덮고, 설정 버튼은 재연결될 때까지 동작하지 않는다. 인터페이스 정보 시트는 끊긴 상태에서도 열린다(데몬 연결 상태를 그곳에서 확인하기 때문).
 
 현재 제공되는 설정 항목은 아래 표와 같다.
 
@@ -611,6 +707,9 @@ MAC 주소는 `/etc/tossfront/eth0.mac`에 적힌 값으로 부팅 시 고정된
 | | `SSH` | 덱 SSH 활성화/비활성화(토글). 기기에 저장됨 |
 | `LAYOUT` | `Edit layout` | 레이아웃 편집 모드 진입 |
 | | `Reset layout` | 기본 레이아웃으로 초기화(확인 다이얼로그) |
+| `ASSISTANT` | `Model` | 어시스턴트 모드에 띄울 Live2D 모델. 행에는 지금 쓰는 모델 폴더 이름이 보이고(모델이 없으면 `No Live2D model on this deck`), 누르면 `ASSISTANT MODEL` 화면(`shell/ModelsPage`)에 덱에 있는 모델 폴더가 나온다. 지금 모델의 줄은 인디케이터가 켜지고, 줄을 누르면 그 모델로 바뀐다. 기기에 저장됨(아래 "어시스턴트 모드") |
+| | `Follow faces` | 얼굴 추적(토글): 어시스턴트 모드에서 앞면 카메라로 사람 얼굴을 찾아 모델이 그쪽을 바라보게 한다. 끄면 카메라를 쓰지 않는다. 기기에 저장됨(기본 켬. 아래 "얼굴 추적과 어시스턴트 서버") |
+| | `Camera light` | 카메라 옆 LED 밝기(슬라이더, 0~100%, 기본 50%): 카메라가 켜져 있는 동안 이 밝기로 LED를 켠다. 0%면 켜지 않는다. 끄는 동안 바로 반영하고 손을 뗀 값을 기기에 저장한다. 얼굴 추적이 켜져 있을 때만 보인다(3.5절 "카메라 옆 LED") |
 | `DEVICES` | `Paired devices` | 페어링된 PC 목록, 신규 페어링, 삭제(확인 다이얼로그. [04-host-link.md](04-host-link.md) 4.4절) |
 | `INTEGRATIONS` | 서비스(현재는 `Discord`) | 덱 금고에 보관한 키의 상태(없음, 승인 전, 연결됨), 금고를 쓰도록 허용한 PC 목록과 해제(`REVOKE`), 키 삭제(`FORGET KEY`, 확인 다이얼로그). 키는 여기서 입력하지 않고 PC에서 보낸다([04-host-link.md](04-host-link.md) 4.15절) |
 | `CARDS` | `Cards and tags` | 등록한 마그네틱 카드와 NFC 태그 목록, 새 카드 등록(`ADD CARD`), 삭제(확인 다이얼로그). 카드를 인식하면 연결해 둔 PC 명령을 실행한다(아래 "카드 리더"). 기기에 저장됨 |
@@ -842,6 +941,596 @@ src/scripts/tf-ssh.sh 'rc-service tossd stop; tossd --sp-probe 60; rc-service to
 
 - 관련 코드: 데몬 `cards/mod.rs`(작업 스레드, 등록·실행, 해시, `cards.json`), `cards/sp.rs`(SP 시리얼 프로토콜), `state.rs`(`card_cmd`, 절전 전환을 카드 리더에 알림), UI `shell/CardsPage`, `shell/CardAddPage`, `shell/CardNotice`, `shell/SettingsPanel`(등록 화면에 들어가고 나갈 때 `card_learn`), 장치 트리 `uart3`과 gpio-hog([02-progress.md](02-progress.md) 2.10절 "디바이스 트리"), udev 규칙 `src/app/rootfs/etc/udev/rules.d/70-toss-card-reader.rules`(`ttyS3`을 `tossd` 그룹에 읽기·쓰기로 연다).
 
+### 어시스턴트 모드 (Live2D 모델)
+
+화면 모드 `assistant`(위 "UI 구성")에서는 덱 모드의 페이지와 페이지 표시가 있던 자리에 Live2D 모델을 띄운다. 배경은 앞판 그대로이고 상단바도 그대로 남는다.
+
+| 파일 | 역할 |
+|---|---|
+| `shell/ModelFolders` | 덱의 `/usr/share/toss/live2d/` 아래 모델 폴더 목록(이름순). `names`, `ready`, `pick(name)`(저장된 이름이 목록에 있으면 그 이름, 없거나 비어 있으면 첫 폴더), `folder(name)`(폴더의 `file://` URL). 어시스턴트 화면과 설정의 모델 화면이 같은 목록을 쓰도록 `Main.qml`이 하나만 만든다 |
+| `shell/AssistantStage` | 렌더러를 띄우는 자리. `Main.qml`이 고른 모델 폴더(`folder`)와 폴더 목록을 다 읽었는지(`searched`)를 받아, 그 폴더의 `*.model3.json`을 읽는다. `active`(어시스턴트 모드일 때)인 동안에만 렌더러를 만들고, 모드를 떠나면 렌더러를 없애 모델과 텍스처 메모리를 놓는다. 렌더러 화면은 `Loader`로 읽으므로, `Live2D` 모듈이 없는 이미지(`toss.live2d` 끔)에서도 메인 화면은 뜨고 이 자리에만 안내가 나온다. 읽는 동안과 읽지 못했을 때는 가운데 디스플레이에 상태를 띄운다. 설정의 `Follow faces` 값(`faceTracking`, `Main.qml`이 `device.face_tracking`에서 넘긴다)을 렌더러에 넘긴다 |
+| `shell/Live2DStage` | 렌더러 부분. `Live2D` 모듈은 이 파일에서만 가져온다. `Live2DView`를 `zoom` 1.76, `offsetY` 0.13으로 두어 시험 모델의 전신이 영역 높이에 들어오게 그린다. 시선은 화면을 누르고 있으면 손가락 쪽, 아니면 `FaceTracker`가 찾은 얼굴 쪽(`tracking`이 켜져 있을 때), 둘 다 없으면 정면이다. 카메라가 켜져 있는 동안 오른쪽 위에 `TRACKING` 표시등을 켠다(찾는 중이면 주황, 얼굴을 찾으면 초록, 카메라를 시작하지 못하면 빨강). `AssistantLink`로 어시스턴트 서버의 감정 이벤트를 받아 표정과 고개 동작을 바꾸고(아래 "표정과 동작"), 답의 글을 아래쪽 디스플레이에 자막으로 띄운다(아래 "자막") |
+
+**모델 위치와 고르기**: 모델 하나는 덱의 `/usr/share/toss/live2d/<폴더>/` 하나이고, 그 안의 첫 번째 `*.model3.json`을 쓴다(폴더 목록은 `Qt.labs.folderlistmodel`로 읽는다). 어느 모델을 띄울지는 설정 → `ASSISTANT` → `Model`에서 고른다(위 "UI 구성"의 설정 표, `shell/ModelsPage`). 고른 폴더 이름은 데몬이 덱에 저장하므로(`/data/toss/settings.json`의 `assistant_model`, 프로토콜의 `assistant_model` 메시지) 화면 모드처럼 UI가 다시 떠도, 재부팅해도 유지된다. 저장된 이름이 없거나 그 폴더가 사라졌으면 이름순 첫 폴더를 쓴다. 어시스턴트 모드인 채로 다른 모델을 고르면 바로 다시 읽는다(약 2.4초).
+
+**모델은 저장소와 공통 이미지에 넣지 않는다.** 저작권과 크기 때문이다. 대신 기기 고유 파일과 같은 방식으로 `local/device/rootfs/usr/share/toss/live2d/<폴더>/`에 두면 `make-userdata.sh`가 `dist/userdata.img`에 합친다([02-progress.md](02-progress.md) 2.9절). `local/`은 git에서 제외되므로 따로 백업한다. 텍스처는 원본(8192)의 절반 크기(4096×4096, 2048×4096)로 줄여 둔다. 지금 덱에는 모델 4개가 들어 있다. 저장소 루트의 `l2d_final_models/`도 git에서 제외돼 있어 원본 모델을 두는 데 쓸 수 있다.
+
+| 화면에 뜨는 문구 | 뜻 |
+|---|---|
+| `LOADING MODEL` | 모델을 읽는 중이다(렌더러의 `status`가 `loading`) |
+| `No Live2D model. Put a model folder in /usr/share/toss/live2d` | 모델 폴더가 하나도 없다 |
+| `No *.model3.json in the chosen model folder` | 고른 모델 폴더에 `*.model3.json`이 없다 |
+| `The Live2D module is not installed on this deck` | `Live2D` 모듈이 없어 렌더러를 읽지 못했다 |
+| `Cannot load the model: …` | 모델을 읽다가 실패했다(렌더러의 `error`) |
+
+- 그리기는 초당 30프레임으로 제한한다(`Live2DView`의 `maxFps` 기본값). 측정값(확인됨, 실제 UI 프로세스): 30.3fps로 일정하고, 어시스턴트 모드에서 UI 프로세스(`qmlscene`)가 전체 CPU의 약 10%를 쓴다. 프레임마다 업데이트 약 8.4ms, 그리기 약 8.8ms다. 제한을 두기 전에는 약 45~49fps였다. 모델을 읽는 시간은 부팅 후 처음(디스크 캐시가 비어 있을 때) 약 8.3초, 그 뒤로는 약 2.5~3.6초다. UI 프로세스의 RSS는 약 300~312MB이고, 덱과 어시스턴트 모드를 네 번 오가도 늘지 않았다(놓은 메모리는 할당기와 드라이버가 다시 쓰려고 들고 있다). 어시스턴트 모드를 떠나면 그리기가 멈춘다.
+- 읽는 동안에도 UI는 멈추지 않는다(아래 "Live2D 모듈"의 비동기 읽기).
+- 모델이 사람을 따라보는 얼굴 추적은 아래 "얼굴 추적과 어시스턴트 서버"에 있다.
+- 남은 것: 모션 파일(`*.motion3.json`) 재생, 말하기(음성 합성과 입 모양 맞추기. 글로 하는 대화는 아래 "어시스턴트 대화"), 원본 8192 텍스처([02-progress.md](02-progress.md) 2.15절).
+
+**표정과 동작**: 어시스턴트 서버가 답에서 감정·동작 태그를 찾으면(아래 "어시스턴트 대화"의 "표정과 동작 태그") `shell/Live2DStage`가 모델의 표정을 바꾸고 고개 동작을 한다. 이벤트는 `Live2D` 모듈의 `AssistantLink`가 받는다. `AssistantLink`는 얼굴 추적(`FaceTracker`)과 따로 서버에 접속하므로 `Follow faces`를 꺼도 표정은 바뀐다. 서버 설정(`/etc/tossfront/assistant.json`)이 없으면 접속하지 않고, 서버가 접속을 거절하거나 연결이 끊기면 3초마다 다시 접속한다. 이 동안 화면에는 아무것도 띄우지 않는다.
+
+감정 하나는 두 가지를 바꾼다.
+
+- 표정 파일: 모델의 표정 목록(`Live2DView.expressions`)에서 이름에 감정별 낱말(`moods`)이 들어 있는 첫 표정을 고른다. 이름은 대소문자를 가리지 않고 비교한다. 맞는 표정이 없으면 표정을 지운다.
+- 기분: `Live2DView.mood`에 감정 이름을 넣어 표준 얼굴 파라미터(입꼬리, 눈웃음, 눈썹, 입 벌림, 볼)를 바꾼다(아래 "Live2D 모듈"의 "표정, 기분, 고개 동작"). `neutral`이면 기분을 지운다. 표정 파일이 없는 모델도 이것으로 얼굴이 바뀐다.
+
+| 감정 | 표정 이름에서 찾는 낱말 | 태그에 동작이 없을 때의 기본 동작 |
+|---|---|---|
+| `happy` | `smile`, `happy`, `joy`, `laugh` | `bounce` |
+| `excited` | `star`, `sparkl`, `excite` | `bounce` |
+| `sad` | `cry`, `tear`, `sad`, `sob` | 없음 |
+| `angry` | `angry`, `anger`, `mad` | 없음 |
+| `love` | `heart`, `love` | 없음 |
+| `gloomy` | `gloom`, `dark`, `depress` | 없음 |
+| `surprised` | `surpris`, `shock` | `nod` |
+| `shy` | `blush`, `shy`, `embarrass` | 없음 |
+| `thinking` | 없음(기분만 바꾼다) | `tilt` |
+| `neutral` | 없음(표정과 기분을 지운다) | 없음 |
+
+- 태그에 동작(`nod`, `shake`, `tilt`, `bounce`)이 있으면 그 동작을 하고, 없으면 위 표의 기본 동작을 한다. 감정 없이 동작만 온 이벤트는 표정을 그대로 두고 동작만 한다.
+- 답이 끝나고(`replyEnded`) 10초가 지나면 표정과 기분을 지워 평소 얼굴로 돌아간다. 새 답이 시작되면(`replyStarted`) 이 타이머를 멈춘다. 답을 만들지 않는 동안 이벤트가 오면 그때부터 10초를 센다.
+- 시험 모델의 표정 파일은 눈물, 하트 눈, 별 눈처럼 얼굴의 작은 부분을 켜고 끄는 것이 대부분이다. 그래서 전신이 보이는 화면에서는 표정 파일만으로는 변화가 잘 보이지 않았고, 기분을 함께 바꾸게 했다. 기분과 고개 동작의 크기는 기기에서 사용자와 함께 맞췄다([02-progress.md](02-progress.md) 2.12절, 2.13절).
+- 표정 이름이 낱말과 맞지 않는 모델에서는 그 표정이 쓰이지 않는다(기분과 고개 동작은 그대로 동작한다). 모델마다 감정과 표정을 직접 짝짓는 설정은 아직 없다.
+
+**자막**: 어시스턴트의 답을 화면 아래쪽 디스플레이(`kit/Display`)에 글자가 오는 대로 보여 준다. 글은 `AssistantLink.text`이며, 서버가 덱 화면에 보내는 답의 글자 조각(`reply`, 감정·동작 태그와 기억 메모, 답 끝의 출처 목록을 지운 것)을 이어 붙인 것이다. 새 답이 시작되면 비운다. 답을 만드는 도중에 접속하면 서버가 접속 직후의 `stage` 메시지로 그때까지의 글을 함께 보낸다.
+
+- 글자는 제목 크기(`Theme.fTitle`)로 줄을 바꿔 가며 쓴다. 디스플레이의 높이는 글에 맞추되 화면 높이의 30%를 넘지 않는다. 글은 아래쪽에 맞추므로 넘치면 마지막 줄들이 보인다.
+- 답이 시작되면(`replyStarted`) 띄운다. 답이 끝나고 10초가 지나면 표정을 평소로 돌리는 타이머와 함께 숨긴다. 답을 만들지 않는 동안 화면을 누르면 바로 숨긴다(답을 만드는 동안에는 눌러도 숨기지 않는다). 글이 비어 있으면 띄우지 않는다.
+- 2026-12-15 덱을 PC에서 띄운 시험 서버에 연결해 확인했고, 사용자가 글이 잘 보인다고 확인했다([02-progress.md](02-progress.md) 2.12절).
+
+### Live2D 모듈 (`src/app/live2d/`)
+
+Live2D 모델을 Qt Quick 화면에 그리는 QML 모듈 `Live2D`(1.0)다. QML 항목은 셋이다. `Live2DView`는 모델 파일(`*.model3.json`과 moc3, 물리, 표정, 텍스처)을 읽어 Cubism Native Framework의 OpenGL ES 렌더러로 그린다. `FaceTracker`는 앞면 카메라로 사람 얼굴을 찾아 그 위치를 알린다(아래 "얼굴 추적과 어시스턴트 서버"). `AssistantLink`는 어시스턴트 서버에서 감정·동작 이벤트와 답의 시작·끝을 받아 시그널로 알리고, 답의 글을 `text` 속성에 모은다(아래 "어시스턴트 대화"). 스트림덱 UI에서는 어시스턴트 모드(위)가 이 모듈을 쓴다. 모듈은 렌더러일 뿐이며 모델 파일은 포함하지 않는다.
+
+| 파일 | 내용 |
+|---|---|
+| `Live2DView.hpp`, `Live2DView.cpp` | QML 항목 `Live2DView`. `QQuickFramebufferObject`라 Qt Quick이 OpenGL(ES) 백엔드로 돌 때만 쓸 수 있다(덱은 Mesa Panfrost의 GLES). 모델 읽기는 두 단계로 나뉜다. GL이 필요 없는 부분(설정, moc3, 물리 읽기와 PNG 디코드, `Model::prepare`)은 작업 스레드(`std::async`)에서 하고, 렌더러 생성과 텍스처 업로드(`Model::upload`)는 렌더 스레드에서 한다. 그래서 수 초가 걸리는 읽기 동안에도 UI가 멈추지 않는다. 업데이트와 그리기는 렌더 스레드에서 한다. 텍스처는 Qt로 읽어 미리 곱한 알파로 올리고 밉맵을 만든다(화면보다 큰 텍스처를 줄여 그릴 때 깨지지 않게 하려는 것이다). 표정 재생, 기분(`Mood`), 고개 동작(`Gesture`)도 여기 있다(아래 "표정, 기분, 고개 동작") |
+| `FaceTracker.hpp`, `FaceTracker.cpp` | QML 항목 `FaceTracker`(Qt 쪽). 카메라를 켜고 끄고, 어시스턴트 서버가 설정돼 있으면 WebSocket으로 영상을 보내 결과를 받고, 얼굴 위치를 걸러 매끄럽게 잇는다(아래 "얼굴 추적과 어시스턴트 서버") |
+| `face_camera.hpp`, `face_camera.cpp` | 얼굴 추적의 카메라와 검출 부분(`FaceCamera`). libcamera로 영상을 받아 덱 안에서 libfacedetection으로 찾거나, JPEG로 압축해 넘긴다. Qt를 쓰지 않는다: libcamera 헤더가 `emit`, `signals` 같은 이름을 써서 Qt 매크로와 충돌하므로 Qt 쪽 파일과 나눴다 |
+| `AssistantLink.hpp`, `AssistantLink.cpp` | QML 항목 `AssistantLink`. `FaceTracker`와 같은 설정 파일에서 서버 주소와 토큰을 읽어 `role: "stage"`로 접속하고, 서버 이벤트를 시그널로 바꾼다. 속성은 `active`, `server`, `connected`, `replying`, `text`(마지막 답의 글. 글자 조각이 오는 대로 늘어나고 새 답이 시작되면 비운다)다. 끊기면 3초 뒤 다시 접속한다(아래 "어시스턴트 대화") |
+| `plugin.cpp` | 플러그인 진입점. `Live2DView`, `FaceTracker`, `AssistantLink`를 등록하고, Framework 셰이더 폴더를 플러그인 파일 옆의 `shaders`로 정한다(플러그인 위치는 `dladdr`로 찾는다. `QQmlExtensionPlugin::baseUrl`은 폐지 예정이라 쓰지 않는다) |
+| `qmldir` | 모듈 이름 `Live2D`, 플러그인 `live2dplugin` |
+| `cubism.json` | 빌드 입력 고정: SDK 이름(`CubismSdkForNative-5-r.5`), Cubism Core 헤더와 Linux arm64 정적 라이브러리의 SHA-256, Framework의 GitHub 태그(`5-r.5`)와 커밋·해시 |
+
+`Live2DView`의 속성:
+
+| 속성 | 의미 |
+|---|---|
+| `source` | 모델 설정 파일(`*.model3.json`)의 로컬 경로. 바꾸면 모델을 다시 읽는다. 비우면 모델을 내린다 |
+| `status` | 읽기 상태(읽기 전용): `""`(모델 없음), `loading`, `ready`, `error` |
+| `error` | 마지막으로 읽지 못한 이유(읽기 전용. `status`가 `error`일 때) |
+| `look` | 시선 목표(`Qt.point(x, y)`, 각 -1~1. 항목 중앙이 0, 위쪽이 +y). 고개, 몸, 눈동자가 따라간다 |
+| `zoom` | 모델 크기 배율. 1이면 모델 캔버스 높이를 항목 높이에 맞춘다 |
+| `offsetY` | 모델을 위아래로 옮기는 양. 항목 높이의 절반이 1이고, 양수면 위로 올라간다 |
+| `maxFps` | 초당 최대 프레임(기본 30). 0이면 화면 주사율대로 그린다. 모델이 있는 동안 이 간격으로 다시 그린다 |
+| `fps`, `stats` | 렌더 스레드가 1초마다 알려 주는 측정값(읽기 전용). `stats`는 `55.0 fps  update 8.60 ms  draw 7.60 ms  rss 304 MB` 같은 문자열이다 |
+| `expressions` | 모델의 표정 목록(읽기 전용). `[{name, file}]` 꼴이며 모델을 읽은 뒤 채워진다 |
+| `expression` | 지금 표정의 파일 이름(`expressions`의 `file`). 빈 문자열이면 표정을 지운다 |
+| `mood` | 얼굴의 기분(`happy`, `excited`, `love`, `sad`, `angry`, `surprised`, `gloomy`, `shy`, `thinking`). 빈 문자열이면 평소 얼굴이다 |
+| `gesture(name)` | 메서드. 고개 동작을 한 번 한다(`nod`, `shake`, `tilt`, `bounce`). 모르는 이름은 무시한다 |
+
+모델을 읽으면 눈 깜빡임, 호흡, 물리, 시선 추적을 켠다. 표정은 `expression`, 기분은 `mood`, 고개 동작은 `gesture()`로 바꾼다(아래 "표정, 기분, 고개 동작"). 모션 파일(`*.motion3.json`)은 아직 재생하지 않는다. 시험 모델에는 모션 그룹이 없고 `Scene1.motion3.json` 하나만 들어 있었다. 배경은 투명하게 지우므로 항목 뒤의 화면이 그대로 보인다. 모델이 있는 동안(`source`가 있는 동안)은 GUI 스레드의 타이머(`QTimer`, `Qt::PreciseTimer`, 간격 1000/`maxFps` ms)가 `update()`를 불러 계속 다시 그린다. 렌더러는 다음 프레임을 스스로 요청하지 않는다. 같은 타이머가 작업 스레드의 읽기가 끝났는지도 확인한다. 계속 다시 그리는 것은 유휴 시 리드로우하지 않는 UI의 원칙과 다르다. 그래서 화면에 보이지 않을 때는 모델을 내린다(어시스턴트 모드는 모드를 떠나면 렌더러를 없앤다). 로그는 `[live2d]`로 시작하는 줄로 표준 오류에 찍힌다(키오스크에서 띄우면 `/var/log/kiosk.log`): 모델을 읽은 시간, drawable·파라미터 수, 텍스처 크기, 그리고 1초마다 `stats`와 같은 측정값이다.
+
+**표정, 기분, 고개 동작**: 셋 모두 렌더 스레드의 모델 업데이트 안에서 파라미터를 바꾼다. 적용 순서는 표정, 기분, 시선 추적, 고개 동작, 물리다. 고개 동작을 물리보다 먼저 적용하므로 머리카락과 옷도 따라 흔들린다.
+
+- 표정 읽기: 모델 폴더의 `*.exp3.json`을 모두 읽는다(`*.model3.json`의 Expressions에 적힌 파일을 먼저, 나머지는 파일 이름순). 표정 이름은 VTube Studio 설정(`*.vtube.json`의 `Hotkeys` 가운데 `Action`이 `ToggleExpression`인 단축키의 `Name`)에서 가져오고, 없으면 `*.model3.json`의 Expressions 이름, 그것도 없으면 파일 이름에서 확장자를 뗀 것을 쓴다. 목록은 `expressions`로 QML에 알린다.
+- 표정 재생: Framework의 표정 관리자(`CubismExpressionMotionManager`)와 `CubismExpressionUpdater`로 튼다. 표정이 바뀌면 이전 표정이 서서히 빠지고 새 표정이 들어온다(빠르기는 표정 파일의 페이드 시간). 표정을 지울 때는 파라미터가 없는 빈 표정(페이드 0.5초)을 틀어 이전 표정이 서서히 빠지게 한다.
+- 기분(`Mood`): 표정 다음에 표준 얼굴 파라미터에 아래 값을 더한다. 기분이 바뀌면 지금 더하는 값에서 새 값으로 시간 상수 0.12초로 옮겨 간다(약 0.3초면 거의 다 옮겨 간다). 모델에 없는 파라미터는 무시되므로 표정 파일이 없는 모델에도 쓸 수 있다.
+
+| 기분 | 입꼬리 `ParamMouthForm` | 눈웃음 `ParamEyeLSmile`/`RSmile` | 눈썹 높이 `ParamBrowLY`/`RY` | 눈썹 모양 `ParamBrowLForm`/`RForm` | 입 벌림 `ParamMouthOpenY` | 볼 `ParamCheek` |
+|---|---|---|---|---|---|---|
+| `happy` | 1.0 | 0.6 | 0.3 | 0 | 0 | 0 |
+| `excited` | 1.0 | 0.3 | 0.5 | 0 | 0.35 | 0 |
+| `love` | 0.8 | 0.8 | 0.2 | 0 | 0 | 1.0 |
+| `sad` | -0.8 | 0 | -0.4 | -0.6 | 0 | 0 |
+| `angry` | -0.7 | 0 | -0.5 | -1.0 | 0 | 0 |
+| `surprised` | 0 | 0 | 0.8 | 0.3 | 0.6 | 0 |
+| `gloomy` | -0.6 | 0 | -0.6 | -0.3 | 0 | 0 |
+| `shy` | 0.4 | 0.4 | -0.2 | 0 | 0 | 1.0 |
+| `thinking` | -0.2 | 0 | 왼쪽 0.3, 오른쪽 -0.1 | 왼쪽 0.2, 오른쪽 0 | 0 | 0 |
+
+- 고개 동작(`Gesture`): 시선 추적과 물리 사이에서 머리·몸 각도 파라미터에 곡선을 더한다. 모션 파일 없이 동작하도록 직접 계산하며, 곡선은 0에서 시작해 0으로 끝나므로 동작 앞뒤가 끊기지 않는다. 동작 중에 다른 동작을 부르면 새 동작이 처음부터 시작한다.
+
+| 동작 | 길이 | 움직임 |
+|---|---|---|
+| `nod`(끄덕임) | 1.2초 | 머리 위아래(`ParamAngleY`) 최대 28°, 몸 위아래(`ParamBodyAngleY`) 6°를 초당 1.7번 흔들며 점점 줄인다 |
+| `shake`(도리질) | 1.4초 | 머리 좌우(`ParamAngleX`) 최대 30°, 몸 좌우(`ParamBodyAngleX`) 6°를 초당 1.8번 흔들며 점점 줄인다 |
+| `tilt`(갸웃) | 2.0초 | 머리 기울기(`ParamAngleZ`) 26°, 몸 기울기(`ParamBodyAngleZ`) 8°, 머리 좌우 -8°까지 한 번 기울였다가 돌아온다 |
+| `bounce`(들썩임) | 1.0초 | 머리 위아래 8°, 몸 위아래 5°와 함께 모델 전체를 조금(모델 좌표 0.018) 위로 올렸다 내리는 것을 초당 4번 하며 점점 줄인다 |
+
+**빌드와 설치**: `flake.nix`의 `toss.live2d`(현재 켬)가 켜져 있으면 Nix가 모듈을 빌드해 루트의 `/usr/lib/qt6/qml/Live2D/`(플러그인 `liblive2dplugin.so`, `qmldir`, 셰이더 `shaders/`)에 넣는다([02-progress.md](02-progress.md) 2.6절, 2.10절). 이 경로는 Qt의 기본 QML 경로라 `QML_IMPORT_PATH`를 따로 주지 않아도 `import Live2D`가 된다. 빌드 스크립트는 `nix/build-live2d.sh`이고, 빌드 방식과 우회한 문제는 파일 머리 주석과 [01-findings.md](01-findings.md) 1.5절 "Live2D 렌더링"에 있다. 요약하면 다음과 같다.
+
+- Cubism Core는 SDK에 실험판으로 들어 있는 Linux arm64 정적 라이브러리를 그대로 링크한다. Core는 독점 라이선스라 저장소에 넣지 않고, 각자 받은 SDK에서 `src/scripts/cubism-to-store.sh`로 Nix 스토어에 등록한다([02-progress.md](02-progress.md) 2.1절, 2.6절).
+- Framework는 GitHub 태그를 커밋과 해시로 고정해 받고, OpenGL 외의 렌더러(D3D9, D3D11, Metal, Vulkan)는 빌드하지 않는다.
+- 헤더와 링크할 라이브러리는 빌드 전용 Alpine 패키지(`src/os/alpine/build-packages`)와 런타임 패키지를 풀어 만든 sysroot에서 가져온다. 그래서 기기의 Qt(6.11.1)와 버전이 같다.
+- 얼굴 추적과 어시스턴트 서버 연결(`FaceTracker`, `AssistantLink`)을 위해 libcamera(`libcamera-dev`), libjpeg(`libjpeg-turbo-dev`), Qt WebSockets와 Qt Network(`qt6-qtwebsockets-dev`)를 링크한다. libfacedetection은 소스(`nix/inputs.nix`의 `facedetection`, GitHub 커밋과 해시로 고정)를 함께 컴파일한다(NEON, `-O3`).
+
+모듈만 따로 빌드하려면:
+
+```bash
+nix build .#live2d -o dist/live2d
+```
+
+`app-push.sh`는 이 모듈을 올리지 않는다. 이미지에 넣으려면 `src/scripts/deploy.sh userdata`로 플래싱한다. 플래싱하지 않고 모듈만 바꿔 볼 때는 빌드 결과를 기기의 같은 경로에 덮어쓴다(미검증):
+
+```bash
+tar -C dist/live2d -c Live2D | src/scripts/tf-ssh.sh 'tar -C /usr/lib/qt6/qml -x'
+```
+
+**기기에서 따로 시험하기**: 어시스턴트 모드를 거치지 않고 렌더러만 시험할 때 쓰는 방법이다(미검증). 모델 폴더를 `kiosk` 사용자가 읽을 수 있는 곳(예: `/tmp/l2d/model/`)에 올리고, 아래와 같은 QML 파일을 `/tmp/l2d/test.qml`로 둔다. `/tmp`는 재부팅하면 지워진다.
+
+```qml
+import QtQuick
+import Live2D 1.0
+
+Rectangle {
+    width: 800
+    height: 1280
+    color: "black"
+
+    Live2DView {
+        id: view
+        anchors.fill: parent
+        source: "/tmp/l2d/model/model.model3.json"
+        look: Qt.point(0, 0)
+    }
+
+    Text {
+        color: "white"
+        text: view.stats
+    }
+}
+```
+
+그다음 3.7절 C의 "플래싱 전 테스트" 방법으로 키오스크의 앱을 바꿔 `qmlscene`으로 띄운다.
+
+```bash
+src/scripts/tf-ssh.sh 'echo "env QT_QPA_PLATFORM=wayland /usr/lib/qt6/bin/qmlscene /tmp/l2d/test.qml" > /etc/tossfront/kiosk.command && killall cage'
+```
+
+화면 캡처는 3.7절 C, 로그는 `src/scripts/tf-ssh.sh 'grep live2d /var/log/kiosk.log'`로 본다. 끝나면 `kiosk.command`를 `toss-shell`로 되돌리고 `killall cage`를 실행한다(재플래싱해도 원래대로 돌아간다).
+
+- 측정값(확인됨): 처음 시험(UI 밖, 동기 읽기)에서 사용자가 준비한 VTube Studio 모델(drawable 617개, 파라미터 279개, 텍스처를 4096×4096과 2048×4096으로 줄임)이 전신 약 55fps, 상반신 확대 약 53fps로 그려졌고, 읽는 데 약 8.8초가 걸렸다. 실제 UI 안의 수치는 위 "어시스턴트 모드"에 있다. 두 수치 모두 [01-findings.md](01-findings.md) 1.5절 "Live2D 렌더링"에 있다.
+- 라이선스: Cubism Core는 Live2D Proprietary Software License, Framework는 Live2D Open Software License를 따른다. Core를 저장소에 커밋하지 않는다. 개인과 소규모 사업자의 개발·개인 사용은 무료이며, 그 밖의 경우는 Live2D의 라이선스 조건을 확인해야 한다.
+
+### 얼굴 추적과 어시스턴트 서버
+
+어시스턴트 모드에서는 앞면 카메라(cam0)로 사람 얼굴을 찾아 모델이 그쪽을 바라보게 한다. 이 일은 `Live2D` 모듈의 QML 항목 `FaceTracker`가 맡고, `shell/Live2DStage`가 그 결과를 `Live2DView.look`에 넣는다(위 "어시스턴트 모드"). 카메라는 어시스턴트 모드이면서 설정의 `Follow faces`가 켜져 있는 동안에만 켠다. 이 값은 데몬이 덱에 저장한다(`/data/toss/settings.json`의 `face_tracking`, 기본 켬, 프로토콜의 `face_tracking` 메시지).
+
+얼굴을 찾는 방법은 둘이다.
+
+| 모드 | 언제 | 검출 |
+|---|---|---|
+| 로컬(`local`) | 어시스턴트 서버 설정이 없을 때, 서버에 붙기 전과 연결이 끊긴 동안 | 덱 안에서 libfacedetection으로 찾는다 |
+| 원격(`remote`) | 어시스턴트 서버 설정이 있고 서버가 인증을 마쳤을 때 | 영상을 JPEG로 압축해 LAN의 어시스턴트 서버(`src/server/assistant`)에 보내고 결과를 받는다 |
+
+**`FaceTracker`의 속성**: 자세한 설명은 `src/app/live2d/FaceTracker.hpp` 머리 주석에 있다.
+
+| 속성 | 의미 |
+|---|---|
+| `active` | 켜면 카메라를 잡고 검출을 시작하고, 끄면 카메라를 놓는다 |
+| `camera` | 쓸 카메라 번호(카메라 ID 이름순. 덱에서 0은 I2C `0x10` 센서, 1은 `0x36` 센서). 기본 0 |
+| `mirror` | 켜면(기본) 좌우를 뒤집어 화면을 보는 사람 기준으로 알린다 |
+| `found`, `point`, `size` | 얼굴을 찾았는지, 얼굴 중심(-1~1, 가운데 0, 위쪽 +y. 아래 "움직임 다듬기"를 거친 값), 얼굴 너비가 영상 너비에서 차지하는 비율. 놓친 뒤 1.5초 동안은 마지막 위치를 유지한다 |
+| `rate` | 초당 검출 횟수(원격 모드에서는 서버에서 받은 결과 수) |
+| `mode`, `server`, `latency` | `local` 또는 `remote`, 설정된 서버 주소, 원격 모드에서 마지막 장의 왕복 시간(ms) |
+| `status`, `error` | `""`(꺼짐), `running`, `error`와 시작하지 못한 이유 |
+
+**로컬 모드**: 흐름은 `src/app/live2d/face_camera.hpp` 머리 주석에 있다.
+
+- libcamera가 ISP에서 320×240 NV12로 줄인 영상을 받는다. 노출 보정 +1.5(역광에서 얼굴 쪽을 밝게)와 프레임 길이 33~100ms를 요청한다. 덱에서는 프레임 길이가 33.6ms에서 늘지 않았다(3.5절 "카메라").
+- 검출 스레드가 최신 프레임을 초당 최대 10번 가져와 절반으로 줄이고 세로(120×160)로 돌린 뒤 밝기 히스토그램을 평활화해 검출한다. 센서가 화면에 대해 90도 돌아가 있어서, 얼굴을 찾을 때까지 두 회전 방향을 번갈아 시도하고 찾으면 그 방향을 유지한다(3초 동안 못 찾으면 다시 번갈아 시도한다).
+- 검출 스레드는 큰 코어(CPU 4, 5)에 두고 우선순위를 낮춘다. 120×160 한 번에 A72에서 약 28ms가 걸린다([01-findings.md](01-findings.md) 1.5절 "얼굴 검출").
+- 신뢰도 50 이상이면 바로 얼굴로 본다. 20~49는 직전 위치 근처일 때만 인정해, 낮은 신뢰도의 오검출이 시선을 끌지 않게 한다.
+- 덱에서 시험했을 때는 검출되는 거리와 각도가 좁았다. 덱이 비스듬히 위를 보고 있어 천장 조명을 등진 얼굴이 어둡게 찍히고, 어두운 방에서는 게인이 최대(16배)에 걸렸다. 이것이 원격 모드를 만든 이유다.
+
+**원격 모드의 설정**: 덱에 `/etc/tossfront/assistant.json`이 있으면 원격 모드를 쓴다. 서버 주소와 토큰은 기기마다 다른 값이라 저장소에 넣지 않고, git에서 제외된 `local/device/rootfs/etc/tossfront/assistant.json`에 두면 `make-userdata.sh`가 userdata 이미지에 합친다([02-progress.md](02-progress.md) 2.9절). 시험할 때는 환경 변수 `TOSS_ASSISTANT_CONFIG`로 다른 파일을 가리킬 수 있다.
+
+```json
+{ "server": "ws://<서버 주소>:7881", "token": "<공유 토큰>", "rotation": "cw" }
+```
+
+| 키 | 의미 |
+|---|---|
+| `server` | 어시스턴트 서버의 WebSocket 주소 |
+| `token` | 서버와 같은 공유 토큰(서버의 `--token-file`, NixOS 모듈의 `tokenFile`에 넣은 값) |
+| `rotation` | 영상을 세로로 세우는 방향. 덱은 `cw`다. 비우면 서버가 두 방향을 시도해 정한다 |
+
+- 파일 권한은 PC에 있는 그대로 들어가고 소유자는 root가 된다. UI는 `kiosk` 사용자로 돌기 때문에 이 파일을 읽을 수 있게 둔다(예: 0644).
+- 어시스턴트 화면의 `AssistantLink`(표정과 동작, 자막. 위 "어시스턴트 모드")도 같은 파일의 `server`와 `token`으로 접속한다.
+
+**원격 모드의 동작**:
+
+- UI가 Qt WebSockets로 서버에 접속해 토큰을 보내고, 서버가 인증을 마치면(`ready`) 카메라를 스트림 모드로 다시 연다. 스트림 모드는 1296×972 NV12다(센서의 2×2 비닝 모드라 어두운 곳에서 노이즈가 적다).
+- 압축 스레드가 libjpeg의 원시 YUV 입력(4:2:0, 품질 80)으로 압축한다. RGB로 바꾸지 않아 덱의 CPU를 아낀다. Alpine에는 libturbojpeg가 없고 libjpeg만 있어서 이 방법을 썼다. 회전은 서버가 한다.
+- 한 번에 한 장만 보내고, 결과를 받으면 다음 장을 보낸다. 두 장을 겹쳐 보내 보았지만 서버 앞에 쌓이는 만큼 지연만 늘었다(왕복 약 330ms. 한 장씩 보내면 90~170ms).
+- 연결이 끊기면 로컬 모드로 돌아가 덱 안에서 검출하고, 3초마다 다시 접속한다.
+- **카메라 영상은 지금 LAN에서 암호화하지 않고 보낸다.** 연결은 평문 WebSocket(`ws://`)이고 공유 토큰으로만 접속을 거른다. 같은 네트워크에서 패킷을 볼 수 있는 사람은 영상을 볼 수 있으므로, 믿을 수 있는 내부망에서만 쓴다. 서버는 영상을 저장하지 않는다. 암호화는 남은 일이다([02-progress.md](02-progress.md) 2.15절).
+
+**서버와의 프로토콜**: 정본은 `src/server/assistant/toss_assistant.py` 머리 주석이다. 요약하면 다음과 같다.
+
+| 방향 | 메시지 | 내용 |
+|---|---|---|
+| 덱 → 서버 | 텍스트 `hello` | 접속 직후 5초 안에 보낸다. `token`(공유 토큰), `rotation`(`cw`, `ccw`, `auto`). 토큰이 다르면 서버가 코드 4001로 끊는다 |
+| 서버 → 덱 | 텍스트 `ready` | 인증 성공 |
+| 덱 → 서버 | 바이너리 | `[seq: uint32 LE][JPEG]` 한 장 |
+| 서버 → 덱 | 텍스트 `faces` | `seq`, 영상 크기, 정한 회전 방향, 서버 처리 시간(`ms`), 직전 얼굴 주변만 봤는지(`tracking`), 얼굴 목록(`x`, `y`, `w`, `h`, `score`, 랜드마크 5개). 좌표는 세로로 세운 영상 기준 0~1이다 |
+
+덱은 받은 얼굴 중 가장 큰 것의 중심을 쓴다.
+
+**움직임 다듬기**: 결과는 초당 몇 번만 오고(원격 모드에서 4~6번) 검출 상자가 조금씩 흔들리므로, 그대로 쓰면 시선이 떨리고 결과마다 멈췄다 움직인다. 그래서 두 단계를 거친다.
+
+1. One Euro 필터(최소 차단 주파수 0.6Hz, beta 0.4, 미분 차단 주파수 1Hz)로 위치를 거른다. 천천히 움직일 때는 강하게 걸러 떨림을 없애고, 빠르게 움직일 때는 약하게 걸러 늦게 따라가지 않게 한다. 얼굴을 새로 찾으면 그 위치에서 필터를 다시 시작한다.
+2. 60Hz 타이머가 필터가 추정한 속도로 목표를 최대 0.2초 앞당기고, 감쇠 스프링(SmoothDamp, 0.15초)으로 `point`를 그쪽으로 옮긴다. 그래서 결과 사이에도 시선이 계속 움직인다.
+
+사용자가 기기에서 보고 움직임이 자연스럽다고 확인했다.
+
+**카메라를 다시 잡을 때**: 어시스턴트 화면이 다시 만들어지면 이전 인스턴스가 아직 카메라를 놓지 않았을 수 있다. 카메라가 사용 중이면 0.5초 간격으로 10번까지 다시 시도한다.
+
+**로그**: `[face]`로 시작하는 줄이 표준 오류(`/var/log/kiosk.log`)에 찍힌다. 얼굴을 찾거나 놓칠 때(`found at …`, `lost …`), 서버에 붙거나 끊길 때(`connected to …`, `lost the server …`), 원격 모드에서 10초마다 초당 결과 수, 평균 왕복 시간, 서버 처리 시간(`remote: … results/s, round trip … ms, server … ms`)을 남긴다.
+
+**측정값**(확인됨, 덱의 UI 안): 원격 모드에서 얼굴이 있을 때 왕복 90~170ms, 찾는 중에는 약 220ms였고, 초당 결과는 4~6번이었다. 이때 UI 프로세스가 CPU를 약 18~25% 썼다. 사용자는 지연 0.3초까지를 받아들일 수 있다고 했다.
+
+**어시스턴트 서버 (`src/server/assistant`)**: 홈서버처럼 늘 켜 둔 x86_64 PC에서 실행하는 파이썬 프로그램 `toss-assistant`다. 기기 이미지에는 들어가지 않는다. 얼굴 검출(`faces.py`)과 어시스턴트 대화(`chat.py`, `llm/`. 아래 "어시스턴트 대화")를 맡고, 진입점 `toss_assistant.py`의 머리 주석이 두 역할의 프로토콜 정본이다. 얼굴 검출은 다음과 같다.
+
+- 검출기는 InsightFace의 SCRFD(onnxruntime)다. 아래에서 올려다본 역광 얼굴, 기울인 고개, 안경을 쓴 얼굴에서 YuNet보다 점수가 훨씬 높았다([01-findings.md](01-findings.md) 1.5절 "얼굴 검출").
+- 찾기: 얼굴이 없을 때는 긴 변 640으로 줄인 전체 영상을 det_2.5g(입력 320), 다음으로 det_10g(입력 480)로 보고, 그래도 없으면 영상을 ±25° 돌려 det_2.5g로 한 번씩 더 본다.
+- 추적: 찾은 뒤에는 직전 얼굴 주변(얼굴 크기의 2.2배)을 잘라 det_10g로 입력 224에서 본다. 못 찾으면 그 장은 찾기로 다시 본다.
+- 검출 전에 밝기 채널에 CLAHE(국소 대비 평활화)를 적용한다. 입력 크기마다 ONNX 세션을 따로 둔다. 한 세션에서 입력 모양을 바꾸면 onnxruntime이 느려졌기 때문이다.
+- 측정값(확인됨, Ryzen 3 3200G 4코어, GPU 없음): 추적은 JPEG 풀기를 포함해 장당 약 37ms, 얼굴이 없는 장의 찾기는 약 150~210ms다.
+- SCRFD 가중치는 InsightFace의 비상업 연구용 라이선스라 저장소에 넣지 않는다. Nix 패키지가 InsightFace 공식 v0.7 릴리스의 배포 묶음(buffalo_m에서 det_2.5g, buffalo_l에서 det_10g)을 해시로 고정해 받는다.
+
+실행은 Nix로 한다. 토큰은 Nix 스토어에 들어가지 않도록 파일로만 받는다.
+
+```bash
+nix build .#toss-assistant -o dist/toss-assistant && ./dist/toss-assistant/bin/toss-assistant --token-file <토큰 파일>
+```
+
+- 패키지(`nix/toss-assistant.nix`, `packages.x86_64-linux.toss-assistant`)의 실행 파일은 모델 경로를 미리 넣어 둔 래퍼라 `--token-file`만 주면 된다. 그 밖의 옵션은 `--host`(기본 `0.0.0.0`), `--port`(기본 7881), `--score`(최소 점수, 기본 0.45)다. 대화에 쓰는 옵션(`--state-dir`, `--llm-config`, `--persona-file`)은 아래 "어시스턴트 대화"에 있다. 대화를 쓰지 않고 얼굴 검출만 하려면 `--llm-config`를 주지 않는다.
+- NixOS에서는 모듈(`nix/assistant-module.nix`, `nixosModules.toss-assistant`)로 시스템 서비스로 띄운다. 서버의 NixOS 설정에 아래처럼 넣는다.
+
+```nix
+imports = [ toss-front.nixosModules.toss-assistant ];
+services.toss-assistant = {
+  enable = true;
+  tokenFile = "/path/to/token";
+  openFirewall = true;
+};
+```
+
+| 옵션 | 기본값 | 의미 |
+|---|---|---|
+| `services.toss-assistant.enable` | `false` | 서비스를 켠다 |
+| `services.toss-assistant.package` | 이 flake의 `toss-assistant` | 실행할 패키지 |
+| `services.toss-assistant.host` | `0.0.0.0` | 받을 주소 |
+| `services.toss-assistant.port` | 7881 | 덱과 대화창이 접속할 WebSocket 포트 |
+| `services.toss-assistant.tokenFile` | (필수) | 공유 토큰 파일. systemd `LoadCredential`로 root가 읽어 서비스에 넘기므로 root만 읽을 수 있게(0600) 둔다 |
+| `services.toss-assistant.openFirewall` | `false` | 방화벽에서 `port`를 연다 |
+| `services.toss-assistant.user` | `null` | 서비스를 실행할 기존 계정. 주면 그 계정과 그 계정의 홈으로 실행한다(아래 "어시스턴트 대화"의 "NixOS 모듈의 대화 옵션"). `null`이면 고정 사용자 없이 실행한다 |
+| `services.toss-assistant.chat.*` | 대화 꺼짐 | 어시스턴트 대화 설정(아래 "어시스턴트 대화"). 끄면 서버를 `--llm-config` 없이 띄운다 |
+
+- 서비스는 `user`가 없으면 고정 사용자 없이(`DynamicUser`, `ProtectHome`) 실행하고, `user`를 주면 그 계정으로 실행한다. 어느 쪽이든 파일 시스템과 커널 접근을 막는 systemd 설정(`ProtectSystem=strict`, `PrivateDevices` 등)을 건다. 상태 폴더는 `/var/lib/toss-assistant`(`StateDirectory`)이고 `--state-dir`이 이 폴더를 가리킨다. `HOME`은 `user`가 없으면 상태 폴더, 있으면 그 계정의 홈이며, 이때는 그 홈에도 쓸 수 있게 한다(`ReadWritePaths`).
+- 확인한 것: 패키지가 빌드되고, PC에서 띄운 서버에 시험 영상을 보내 얼굴을 찾았다(점수 0.59~0.70, 추적 약 19ms). 틀린 토큰은 4001로 거절됐다. 모듈은 기대한 `ExecStart`, `LoadCredential`, 방화벽 포트로 평가된다. 서버에 상시 서비스로 올리는 것은 아직 하지 않았다(시험은 임시로 띄운 서버로 했다).
+
+### 어시스턴트 대화
+
+PC의 웹 콘솔에서 어시스턴트와 글로 대화한다. 지금은 1단계(글로 대화)와, 답에 붙은 감정·동작 태그로 덱 모델의 표정과 고개 동작을 바꾸는 것, 대화에서 알게 된 사실을 오래 기억하는 것, 답의 글을 덱 화면에 자막으로 띄우는 것, 서버에 저장하는 추가 프롬프트(캐릭터 설정), 서버에서 실행 중에 바꾸는 LLM 프로바이더(Claude Code, Antigravity CLI)와 모델, 생각 깊이까지 있다. 음성 합성과 입 모양 맞추기는 다음 단계다([02-progress.md](02-progress.md) 2.15절). 일은 다음처럼 나눈다.
+
+| 일 | 맡는 곳 | 상태 |
+|---|---|---|
+| 대화(LLM 호출, 대화 기록, 캐릭터 설정) | 어시스턴트 서버(`src/server/assistant`의 `chat.py`, `llm/`) | 동작 |
+| 대화창 | PC의 `toss-connector` 웹 콘솔(`src/app/host/src/assistant.rs`, `console/`) | 동작 |
+| 음성 합성(TTS)과 재생 | PC의 `toss-connector`. 서버가 보내는 `sentence`를 읽는다 | 2단계, 아직 없음 |
+| 감정·동작 태그 고르기와 걸러 내기 | 어시스턴트 서버(`chat.py`). LLM이 답에 태그를 붙이고, 서버가 글에서 지워 `emotion` 이벤트로 보낸다 | 동작 |
+| 표정과 고개 동작 | 덱(`AssistantLink`, `shell/Live2DStage`, `Live2DView`. 위 "어시스턴트 모드"의 "표정과 동작") | 동작 |
+| 오래 기억할 사실 고르기와 모으기 | 어시스턴트 서버(`chat.py`). LLM이 답에 `[memo: ...]`를 쓰고, 서버가 글에서 지워 `memory.json`에 모은다(아래 "맥락과 기억") | 동작 |
+| 웹 검색 | 프로바이더(`claude-code`, `agy`). 웹 검색과 웹 페이지 읽기만 허용하고, 답 끝의 출처 목록은 서버(`chat.py`의 `Aside`)가 대화창에만 보낸다(아래 "웹 검색과 출처 목록") | 동작 |
+| 자막 | 덱(`AssistantLink.text`, `shell/Live2DStage`. 위 "어시스턴트 모드"의 "자막") | 동작 |
+| 추가 프롬프트(캐릭터 설정) | 어시스턴트 서버(`chat.py`. `custom-prompt.txt`에 저장). 바꾸는 커넥터 화면은 아직 없다(아래 "추가 프롬프트") | 서버만 동작 |
+| 프로바이더, 모델, 생각 깊이 고르기 | 어시스턴트 서버(`chat.py`. `llm.json`에 저장). 고르는 커넥터 화면은 아직 없고, 커넥터는 지금 설정을 상태 글에 보여 주기만 한다(아래 "LLM 설정") | 서버만 동작 |
+| 입 모양 맞추기 | 덱. 커넥터가 재생 중인 음성의 크기를 덱에 보낸다 | 3단계, 아직 없음 |
+| 얼굴 검출 | 어시스턴트 서버(위 "얼굴 추적과 어시스턴트 서버") | 동작 |
+
+- 한국어를 주로 쓰고 일본어와 영어로도 대화한다. 기본 캐릭터 설정은 모델에게 사용자가 쓴 언어로 답하게 하고, 답이 음성으로 읽힐 것이므로 마크다운, 목록, 코드 블록, 이모지 없이 말하듯 짧게(보통 한두 문장) 답하게 한다. 이 기본 설정은 `--persona-file`(NixOS 모듈의 `chat.persona`)로 바꾼다. 캐릭터의 이름, 말투, 호칭 같은 캐릭터 설정은 기본 설정이 아니라 추가 프롬프트(아래 "추가 프롬프트")에 넣는다.
+- 대화는 하나다. 서버를 쓰는 사람은 한 명이라고 보고, 접속한 모든 대화창이 같은 대화를 본다.
+
+**대화창과 서버의 프로토콜**: 정본은 `src/server/assistant/toss_assistant.py` 머리 주석이다. 덱과 같은 포트(기본 7881), 같은 공유 토큰을 쓰고, hello의 `role`로 구분한다(`role`이 없으면 덱의 얼굴 추적으로 본다). 역할은 셋이다. `deck`은 얼굴 추적(`FaceTracker`), `console`은 대화창, `stage`는 덱의 어시스턴트 화면(`AssistantLink`)이다. 요약하면 다음과 같다.
+
+| 방향 | 메시지 | 내용 |
+|---|---|---|
+| 대화창 → 서버 | `hello` | 접속 직후 5초 안에 보낸다. `token`, `role: "console"`. 토큰이 다르면 4001, 대화를 끈 서버(`--llm-config` 없이 띄운 서버)는 4003, 모르는 역할은 4002로 끊는다. 성공하면 서버가 `ready`를 보낸다 |
+| 대화창 → 서버 | `say` | 사용자 말 `text`(최대 4000자). 답을 만드는 중이면 차례를 기다린다 |
+| 대화창 → 서버 | `reset` | 대화를 처음부터 다시 시작한다(기록과 모든 프로바이더의 LLM 세션을 지운다. 기억은 남는다) |
+| 대화창 → 서버 | `forget` | 기억한 사실을 모두 지운다(대화 맥락은 남는다) |
+| 대화창 → 서버 | `custom_prompt` | 추가 프롬프트 `text`(최대 8000자)를 바꾼다. 빈 문자열이면 지운다. 답을 만드는 중이면 그 답이 끝난 뒤에 바꾸며, 다음 답부터 쓴다(아래 "추가 프롬프트") |
+| 대화창 → 서버 | `llm_config` | 쓸 프로바이더(`provider`), 모델(`model`), 생각 깊이(`effort`)를 바꾼다. 빠지거나 빈 값은 지금 값을 유지한다. 서버에 저장되어 모든 대화창에 적용되며, 답을 만드는 중이면 그 답이 끝난 뒤에 바꾼다(아래 "LLM 설정") |
+| 서버 → 대화창 | `history` | 접속 직후 한 번. 최근 대화(`messages`), 만들고 있는 답(`reply`), LLM 설정(`llm`: 아래 `llm` 메시지와 같은 모양), 기억한 사실 수(`memory`), 추가 프롬프트(`custom_prompt`. 없으면 빈 문자열) |
+| 서버 → 대화창 | `message` | 대화 기록에 한 줄(`id`, `role`, `text`, `time`)이 더해졌다. 사용자 말은 받자마자, 답은 다 만든 뒤에 보낸다 |
+| 서버 → 대화창 | `reply_start`, `reply`, `reply_end` | 답 만들기 시작, 답의 글자 조각(`delta`. 출처 목록까지 포함한 전체 글), 답 만들기 끝(성공과 실패 모두). 다 만든 답의 `message`도 같은 `id`를 쓴다 |
+| 서버 → 대화창 | `sentence` | 답에서 끝난 문장 하나(`index`는 0부터). 링크, 마크다운 기호, 이모지를 지운 읽을 문장이다(TTS용). 답 끝의 출처 목록은 문장으로 보내지 않는다(아래 "웹 검색과 출처 목록") |
+| 서버 → 대화창 | `error` | 답을 만들지 못한 이유(대화창에 그대로 보여 줄 수 있는 한 줄) |
+| 서버 → 대화창 | `emotion` | 답에 감정·동작 태그가 나왔다(`id`, `index`, `emotion`, `gesture`. 아래 "표정과 동작 태그"). 지금의 웹 콘솔은 이 이벤트를 쓰지 않는다 |
+| 서버 → 대화창 | `memory` | 기억한 사실이 늘었거나(`count`: 지금 수, `text`: 새 사실) 모두 지워졌다(`count` 0, `text` 빈 문자열). 아래 "맥락과 기억" |
+| 서버 → 대화창 | `custom_prompt` | 추가 프롬프트가 바뀌었다(`text`: 바뀐 뒤의 내용). 접속한 모든 대화창에 보낸다 |
+| 서버 → 대화창 | `llm` | LLM 설정이 바뀌었다. 지금 쓰는 `provider`, `model`, `effort`와, 고를 수 있는 프로바이더 목록 `providers`(각각 `name`, `label`, `efforts`, `models`)를 담는다. 접속한 모든 대화창에 보낸다. 바꾸지 못했을 때는 `error`(`id` 0)를 먼저 보낸다 |
+| 서버 → 대화창 | `reset` | 대화가 지워졌다 |
+| 덱 화면 → 서버 | `hello` | `token`, `role: "stage"`. 대화를 끈 서버는 4003으로 끊는다. 덱 화면은 이 뒤로 아무것도 보내지 않고 받기만 한다 |
+| 서버 → 덱 화면 | `stage` | 접속 직후 한 번. 지금 답을 만들고 있는지(`replying`)와 만들고 있는 답의 지금까지 글(`text`. 답이 없으면 빈 문자열) |
+| 서버 → 덱 화면 | `reply_start`, `reply`, `reply_end`, `emotion` | 대화창에 보내는 것과 같은 모양의 메시지다. `reply`의 글자 조각은 태그와 메모를 지운 것이며 덱이 자막으로 보여 준다. 덱 화면의 `reply`는 대화창의 `reply`와 따로 보내며, 답 끝의 출처 목록을 뺀 말로 읽을 부분만 담는다(아래 "웹 검색과 출처 목록"). 문장(`sentence`), 대화 기록(`message`), 기억(`memory`), 추가 프롬프트(`custom_prompt`), LLM 설정(`llm`)은 덱 화면에 보내지 않는다 |
+
+**대화의 동작** (`chat.py`):
+
+- 답은 한 번에 하나씩 만든다. 답을 만드는 동안 들어온 말은 차례를 기다린다(웹 콘솔은 답을 만드는 동안 보내기 버튼을 막는다).
+- 답을 만드는 동안 글자 조각을 그대로 보내고, 문장이 끝날 때마다 다듬은 문장을 `sentence`로 따로 보낸다. 문장 끝은 일본어 구두점 `。！？`(뒤에 공백이 없어도 된다), 마침표·물음표·느낌표 같은 기호 뒤의 공백, 줄바꿈이다. 끝 기호 없이 120자를 넘으면 마지막 쉼표나 공백에서 자른다.
+- 대화 기록은 최근 200개를 `<상태 폴더>/chat.json`에 남긴다. 서버를 다시 띄워도 대화창에 이전 대화를 보여 주기 위해서다. 모델이 기억하는 대화 맥락은 이 기록이 아니라 프로바이더가 따로 들고 있다(`claude-code`는 Claude Code의 세션, `agy`는 Antigravity의 대화. 아래 "맥락과 기억"). 이 기록은 프로바이더를 바꿀 때 새 대화에 맥락을 넘기는 데도 쓴다.
+
+**표정과 동작 태그** (`chat.py`의 `EMOTIONS`, `GESTURES`, `EMOTION_GUIDE`, `Tags`):
+
+- 서버는 기본 설정과 추가 프롬프트 뒤에 `EMOTION_GUIDE`를 붙인다. 이 안내에 따라 LLM은 답의 맨 앞과 감정이 바뀌는 문장 앞에 `[sad]` 같은 감정 태그를 하나 붙이고, 고개 동작이 어울리면 `[nod]` 같은 동작 태그도 붙인다. `--persona-file`로 기본 설정을 바꾸거나 추가 프롬프트를 넣어도 안내는 그대로 붙는다.
+- 감정은 `neutral`, `happy`, `sad`, `angry`, `surprised`, `love`, `excited`, `gloomy`, `shy`, `thinking`이고, 동작은 `nod`, `shake`, `tilt`, `bounce`다. 대괄호 안이 이 목록에 있는 낱말일 때만 태그로 보며(대소문자 무시, 괄호 안쪽 공백 허용), 목록에 없는 대괄호 내용은 글로 남긴다.
+- 태그는 글자 조각(`reply`), 문장(`sentence`), 대화 기록(`message`)에서 모두 지운다. 그래서 대화창에 보이지 않고 음성으로도 읽히지 않는다.
+- 태그가 두 글자 조각에 나뉘어 올 수 있으므로, 닫히지 않은 `[` 뒤는 24자까지 들고 있다가 다음 조각과 합쳐 본다.
+- 태그를 지운 자리에는 공백을 하나 남긴다. 다만 앞뒤에 이미 공백이 있거나 글의 맨 앞이면 남기지 않는다. 문장 나누기가 마침표 뒤의 공백을 보고 문장 끝을 찾기 때문에, 공백을 모두 지우면 `...했어.[sad]그런데` 같은 곳에서 문장이 나뉘지 않는다.
+- 태그를 찾으면 `{"type":"emotion","id","index","emotion","gesture"}`를 대화창과 덱 화면에 보낸다. 한 조각에서 찾은 태그는 이벤트 하나로 묶고(감정과 동작 각각 첫 번째), 찾지 못한 쪽은 빈 문자열이다. `index`는 그 태그 뒤에 처음 끝나는 문장의 번호(`sentence`의 `index`)다. 지금 덱은 이벤트를 받는 즉시 표정을 바꾸며, 음성을 붙이면 그 문장을 읽기 시작할 때 표정을 바꾸는 데 쓸 수 있다.
+- 시험(모델 `haiku`)에서는 슬픈 말에 `[sad]`로 시작해 답 중간에 `[shy]`로 바뀌었고, `happy`, `excited`, `angry`, `love`, `thinking`도 내용에 맞게 나왔다. 동작 태그는 요청했을 때 나왔다.
+
+**웹 검색과 출처 목록** (`chat.py`의 `WEB_GUIDE`, `ASIDE_MARKERS`, `Aside`, `emit`): 프로바이더는 웹 검색과 웹 페이지 읽기만 쓸 수 있다. 그 밖의 도구(파일, 터미널, 브라우저 조작 등)는 쓰지 않는다. 프로바이더마다 허용하는 방법은 아래 "`claude-code` 프로바이더", "`agy` 프로바이더"에 있다.
+
+- 시스템 프롬프트의 `WEB_GUIDE`는 최신 소식, 날씨, 일정, 확인이 필요한 사실처럼 알고 있는 것만으로 답하기 어려울 때 웹 검색을 써도 된다고 알린다. 찾은 내용은 말하듯 짧게 전하고, 링크나 출처를 읽어 주듯 늘어놓지 않게 한다.
+- 검색하면 답이 늦어진다. 검색이 필요한지는 모델이 정하며, 말마다 검색을 켜고 끄는 설정은 없다.
+- Claude Code는 검색한 답 끝에 `Sources:`로 시작하는 링크 목록을 붙인다. `Aside`는 줄 머리가 `Sources:` 또는 `출처:`(대소문자 무시, 앞 공백 허용)인 줄부터 답 끝까지를 떼어 낸다. 떼어 낸 부분은 대화창에만 간다(대화창의 `reply` 조각과 대화 기록 `message`). 덱 자막(덱 화면의 `reply`)과 TTS 문장(`sentence`)에는 들어가지 않는다.
+- 표지는 줄 머리에 있을 때만 본다. 글자 조각이 나뉘어 오므로, 줄 머리가 표지의 앞부분과 같으면(예: `Sou`) 줄이 끝나거나 표지와 갈릴 때까지 말로 내보내지 않고 들고 있는다. 그래서 줄 머리가 아닌 곳의 낱말이나 쌍점 없는 문장(예: "출처는 기상청이에요")은 그대로 남는다.
+- 서버는 조각마다 전체 글(`piece`)과 말로 읽을 부분(`spoken`)을 나눠 내보낸다(`emit`). 전체 글은 대화창의 `reply`로, 말로 읽을 부분은 덱 화면의 `reply`와 문장 나누기로 보낸다.
+- 덱 화면이 답을 만드는 도중에 접속하면 접속 직후의 `stage` 메시지의 `text`에 그때까지 말로 읽을 부분만 담는다(서버가 대화창용 전체 글과 따로 들고 있다). 그래서 출처 목록이 이미 나온 뒤에 접속해도 목록은 들어가지 않는다.
+- 시험(2026-12-15, PC에서 띄운 서버, `claude-haiku-5-5`와 `gemini-4-neon`, 생각 깊이 `low`): 오늘 날씨를 묻자 두 프로바이더 모두 검색해서 답했고, 답 전체가 `claude-code`는 7.1초, `agy`는 11.9초 걸렸다. 덱 화면의 글과 문장은 말로 읽을 답과 같았다. `Aside`만 따로 시험했을 때 `...\n\nSources:\n- [a](...)`는 `Sources:` 앞에서 말로 읽을 부분이 끝났고, "출처는 기상청이에요"는 그대로 남았다.
+
+**맥락과 기억** (`chat.py`의 `MEMORY_GUIDE`, `prompt()`, `remember`, `forget`, `notes_for`, `mark_applied`): 대화가 이어지는 방식은 두 가지다. 여기에 바뀐 설정을 이미 진행 중인 대화에 전하는 알림이 더해진다.
+
+| 구분 | 들고 있는 곳 | 지우는 방법 |
+|---|---|---|
+| 맥락(지금까지 주고받은 대화) | LLM 프로바이더의 대화 세션. 프로바이더마다 따로 있다(`claude-code`는 Claude Code 세션을 `--resume`으로, `agy`는 Antigravity 대화를 `--conversation`으로 잇는다) | "대화 초기화"(`reset`)만 지운다. 이때 모든 프로바이더의 세션을 지운다 |
+| 기억(오래 둘 사실) | 서버의 `<상태 폴더>/memory.json`(최근 100개) | "기억 지우기"(`forget`)만 지운다 |
+
+- 맥락은 서버를 다시 띄워도 이어진다. 프로바이더는 프로세스 하나를 계속 띄워 두고, 세션 ID를 상태 폴더에 남겨 프로세스를 다시 띄울 때도 같은 세션을 잇는다(아래 "LLM 프로바이더"). 대화가 길어지면 Claude Code가 스스로 앞부분을 요약해 줄인다(자동 압축). 요약되면 오래전 대화의 자세한 내용은 빠질 수 있다. agy가 긴 대화를 어떻게 줄이는지는 확인하지 않았다.
+- 프로바이더를 바꾸면 새 프로바이더가 새 대화를 시작할 때 최근 대화 기록(마지막 20개, 각각 300자까지)을 시스템 프롬프트에 넣어 대화가 이어지게 한다. 이미 세션이 있는 프로바이더로 돌아가면 그 세션을 그대로 잇는다. 그래서 다른 프로바이더와 나눈 그사이의 대화는 돌아간 세션에 들어가지 않는다.
+- 시스템 프롬프트는 기본 설정, 추가 프롬프트(있을 때만), `EMOTION_GUIDE`, `MEMORY_GUIDE`, `WEB_GUIDE`, "기억하고 있는 사실" 목록을 차례로 이어 붙인 것이다(`prompt()`). 새 대화를 시작할 때는 그 뒤에 "지금까지 나눈 최근 대화"를 더 붙인다. 기억한 사실이 없으면 목록에 "(아직 없음)"을 넣는다. 기억은 맥락이 아니라 시스템 프롬프트에 들어가므로 대화를 초기화하거나 맥락이 요약되어도 남는다.
+- 시스템 프롬프트가 들어가는 때는 프로바이더마다 다르다. `claude-code`는 프로세스를 띄울 때마다 지금의 시스템 프롬프트를 받는다(`prompt_on_start`, `--system-prompt-snapshot off`). `agy`는 시스템 프롬프트를 바꾸는 옵션이 없어 새 대화를 시작할 때만 받는다(아래 "`agy` 프로바이더").
+- `MEMORY_GUIDE`에 따라 LLM은 사용자에 대해 오래 기억해 둘 만한 사실(이름, 취향, 습관, 일정, 부탁, 중요한 사건)을 새로 알게 되면 답 안에 `[memo: 짧은 한 문장]`을 쓴다. 목록에 이미 있는 사실은 다시 쓰지 않게 한다.
+- 메모는 감정 태그처럼 `Tags`가 걸러 내므로 글자 조각(`reply`), 문장(`sentence`), 대화 기록(`message`), 덱의 자막에 나오지 않고 음성으로도 읽히지 않는다. 메모 내용은 300자까지 받고, 메모가 두 글자 조각에 나뉘어 올 수 있으므로 닫히지 않은 `[memo` 뒤는 312자까지 들고 있다가 다음 조각과 합쳐 본다.
+- 찾은 메모는 공백을 정리해 기억에 더한다. 같은 글의 사실이 이미 있으면 더하지 않는다. 더할 때마다 `memory.json`에 쓰고 대화창에 `{"type":"memory","count","text"}`를 보낸다. 100개를 넘으면 오래된 것부터 버린다.
+- 기억이 늘어도 프로세스를 다시 띄우지 않고 따로 알리지도 않는다. 메모를 쓴 답이 이미 그 대화에 들어 있으므로 모델은 그 사실을 알고 있다. 새 사실은 다음에 시스템 프롬프트를 새로 받을 때(새 대화, `claude-code` 프로세스를 다시 띄울 때) 목록으로 들어간다.
+- "대화 초기화"는 기억을 지우지 않는다. "기억 지우기"는 기억을 모두 지우고 다음 말에 알림을 붙이며(아래), 대화 맥락은 그대로 둔다. 이미 맥락 안에 있는 대화 내용은 모델이 계속 볼 수 있다.
+- **알림**: 추가 프롬프트를 바꾸거나 기억을 지워도 프로세스를 다시 띄우지 않는다. 대신 그 프로바이더에 다음 말을 보낼 때 사용자의 말 앞에 숨은 알림을 붙인다. 알림은 `[시스템 알림: ...]`로 시작해 바뀐 내용(바뀐 추가 프롬프트 전문, 추가 프롬프트를 지웠다는 것, 기억을 지웠다는 것)을 적고, `[사용자의 말]` 뒤에 원래 말을 잇는다. 모델에게는 알림 자체에 대답하지 말라고 적는다. 대화 기록(`chat.json`)과 대화창에는 원래 말만 남는다.
+- 어느 변경까지 알렸는지는 프로바이더마다 `<상태 폴더>/llm.json`에 남긴다. 추가 프롬프트와 기억 지우기에 각각 변경 번호(`versions`)를 두고, 프로바이더마다 반영한 번호(`applied`)를 기록한다. 답이 성공하면 반영한 것으로 적고, 실패하면 다음 말에 다시 붙인다. 시스템 프롬프트를 새로 받는 경우(새 대화를 시작하거나 `claude-code` 프로세스를 다시 띄우는 경우)에는 지금 상태가 이미 프롬프트에 들어가므로 알림을 붙이지 않고 반영한 것으로 적는다. 서버를 다시 띄워도, 프로바이더를 바꿨다가 돌아와도 아직 알리지 않은 변경만 알린다.
+- 시험(PC에서 띄운 서버, 모델 `claude-haiku-5-5`): 이름과 기르는 동물을 말하자 메모가 저장됐다. 대화를 초기화한 뒤 이름을 묻자 기억에서 바르게 답했다. 그 뒤 덱 자막 시험에서도 이름을 기억하고 있었다. 처음에는 Claude Code가 이어 가는 대화에서 처음 기록한 시스템 프롬프트를 계속 써서 바뀐 프롬프트가 들어가지 않았고, `--system-prompt-snapshot off`로 고쳤다([02-progress.md](02-progress.md) 2.13절). 지금은 바뀐 추가 프롬프트를 알림으로 전한다(아래 "추가 프롬프트"의 시험).
+
+**추가 프롬프트** (`chat.py`의 `load_custom`, `set_custom`): 기본 설정 뒤에 붙는 사용자 프롬프트다. 캐릭터의 이름, 성격, 말투, 사용자를 부르는 호칭 같은 캐릭터 설정을 여기에 쓴다.
+
+| 구분 | 어디서 정하나 | 들어가는 내용 |
+|---|---|---|
+| 기본 설정 | 서버 설정(`--persona-file`, NixOS 모듈의 `chat.persona`. 없으면 짧은 내장 설정) | 답하는 언어, 음성으로 읽힐 답의 형식 같은 바탕 규칙 |
+| 추가 프롬프트 | 대화창의 `custom_prompt` 요청. 서버의 `<상태 폴더>/custom-prompt.txt`에 저장 | 캐릭터 설정, 말투, 호칭 등 |
+
+- 시스템 프롬프트에는 기본 설정 바로 뒤에 "사용자가 정한 추가 설정(위 기본 설정과 겹치면 이쪽을 따른다)"이라는 제목과 함께 들어가고, 그 뒤에 태그 규칙, 기억 규칙, 웹 검색 안내가 붙는다. 기본 설정과 겹치는 내용은 추가 프롬프트를 따르게 한다.
+- 서버에 하나만 저장되며, 모든 대화창과 모든 대화에 똑같이 적용된다. 커넥터나 대화창마다 따로 두지 않는다. 대화 초기화와 기억 지우기는 추가 프롬프트를 지우지 않는다.
+- 앞뒤 공백을 지우고 8000자까지 받는다. 빈 문자열을 보내면 파일을 지워 추가 프롬프트를 없앤다. 지금 내용과 같으면 아무것도 하지 않는다.
+- 답을 만드는 중에 바꾸면 그 답이 끝난 뒤에 바꾼다. 바꾸면 접속한 모든 대화창에 `custom_prompt`를 보낸다. 프로세스는 다시 띄우지 않고, 각 프로바이더에 다음 말을 보낼 때 알림으로 전한다(위 "맥락과 기억"의 알림). 새 대화를 시작하거나 `claude-code` 프로세스를 다시 띄울 때는 시스템 프롬프트에 바로 들어간다.
+- 추가 프롬프트를 바꾸는 커넥터 화면은 아직 없다. 웹 콘솔에서 정하고 값은 서버에 두는 방식으로 만들 계획이다([02-progress.md](02-progress.md) 2.15절). 그때까지는 대화창 연결로 `custom_prompt` 요청을 직접 보내야 한다.
+- 시험(PC에서 띄운 서버, 모델 `claude-haiku-5-5`): 이름, 반말, 문장 끝에 '냥'을 붙이라는 추가 프롬프트를 넣자 다음 답부터 그대로 따랐다. 서버를 다시 띄워도 유지됐다. 비우자 파일이 지워지고 말투가 기본으로 돌아왔다. 이름은 대화 맥락에 남아 있어 계속 쓰였다.
+- 알림 방식으로 바꾼 뒤의 시험(2026-12-15, PC에서 띄운 서버, `claude-haiku-5-5`와 `gemini-4-neon`, 생각 깊이 `low`): `claude-code`는 프로세스를 다시 띄우지 않은 채 알림으로 받은 추가 프롬프트를 다음 답부터 따랐다. `agy`로 바꾼 뒤에도 추가 프롬프트가 적용됐고, 추가 프롬프트를 지우자 `agy`가 기본 설정대로 답했다.
+
+**LLM 설정** (`chat.py`의 `set_llm`, `describe_llm`): 쓸 프로바이더, 모델, 생각 깊이는 서버가 실행 중에 바꾸는 설정이다. Nix 설정이나 서버 옵션에 고정하지 않는다.
+
+| 구분 | 어디서 정하나 |
+|---|---|
+| 쓸 수 있는 프로바이더와 각자의 실행 파일, 비밀 파일 경로 | 서버 설정(`--llm-config`, NixOS 모듈의 `chat.claudeCode`, `chat.agy`) |
+| 처음 값(대화창에서 아직 고르지 않았을 때) | 서버 설정의 `default`(NixOS 모듈의 `chat.default`) |
+| 지금 쓰는 프로바이더, 모델, 생각 깊이 | 대화창의 `llm_config` 요청. 서버의 `<상태 폴더>/llm.json`에 저장되어 모든 대화창에 똑같이 적용된다 |
+
+- 서버를 띄우면 `llm.json`에 저장한 값을 쓰고, 없거나 그 프로바이더를 쓸 수 없으면 서버 설정의 `default`, 그것도 없으면 설정에 처음 적힌 프로바이더를 쓴다. 모델이 비어 있으면 `default.model`, 그것도 없으면 프로바이더의 기본 모델(`claude-code`는 `claude-opus-5-5`, `agy`는 `gemini-4-neon`)을 쓴다. 생각 깊이가 비어 있거나 그 프로바이더가 받지 않는 값이면 `low`를 쓴다.
+- 서버를 띄우면 쓰는 프로바이더의 프로세스를 바로 띄워 둔다(`warm()`). 첫 답이 프로세스를 띄우는 시간만큼 늦어지지 않게 하기 위해서다.
+- `llm_config`의 빠지거나 빈 값은 지금 값을 유지한다. 모르는 프로바이더나 그 프로바이더가 받지 않는 생각 깊이는 바꾸지 않고 `error`(`id` 0)를 보낸다. 모델 이름은 목록에 없어도 그대로 넘긴다. 답을 만드는 중에 바꾸면 그 답이 끝난 뒤에 바꾼다.
+- 같은 프로바이더의 모델이나 생각 깊이를 바꾸면 그 프로세스를 내렸다가 같은 세션을 이어 다시 띄운다. 값이 같고 프로세스가 떠 있으면 아무것도 하지 않는다.
+- 프로바이더를 바꾸면 이전 프로바이더의 프로세스를 내리고(세션은 남는다) 새 프로바이더를 띄운다. 새 프로바이더에 세션이 없으면 새 대화로 시작하며, 이때 시스템 프롬프트에 최근 대화 기록이 들어가 대화가 이어진다(위 "맥락과 기억").
+- 바꾼 뒤에는 `llm.json`에 저장하고 접속한 모든 대화창에 `llm` 메시지를 보낸다. 이 메시지와 `history`의 `llm`에는 고를 수 있는 프로바이더마다 이름(`name`), 표시 이름(`label`), 생각 깊이 목록(`efforts`), 모델 목록(`models`)이 들어 있다.
+- 프로바이더, 모델, 생각 깊이를 고르는 커넥터 화면은 아직 없다([02-progress.md](02-progress.md) 2.15절). 커넥터는 지금 설정을 대화창의 상태 글에 보여 주기만 하며, `llm` 메시지를 받으면 상태 글도 바로 바뀐다. 그때까지는 대화창 연결로 `llm_config` 요청을 직접 보내야 한다.
+
+**LLM 프로바이더 (`llm/`)**: 대화가 쓰는 언어 모델 연결이다. 프로바이더는 같은 인터페이스(`llm/__init__.py`의 `Provider`)를 따르고 이름으로 고른다(`kinds()`, `create()`). 지금 있는 프로바이더는 둘이다.
+
+| 이름 | 표시 이름 | 하는 일 |
+|---|---|---|
+| `claude-code` | Claude Code | 실행 계정에 설치하고 로그인한 Claude Code를 헤드리스 모드로 띄워 둔다(`llm/claude_code.py`) |
+| `agy` | Antigravity | 실행 계정에 설치하고 로그인한 Antigravity CLI를 stream-json 모드로 띄워 둔다(`llm/agy.py`) |
+
+| 메서드 | 할 일 |
+|---|---|
+| `reply(text)` | 사용자 말에 대한 답을 만들어, 만들어지는 대로 글자 조각(문자열)으로 내놓는다(비동기 반복자). 실패하면 `ProviderError`를 던지며, 그 메시지는 대화창에 그대로 보인다 |
+| `configure(model, effort)` | 모델과 생각 깊이를 바꾼다. 대화는 잇는다 |
+| `models()` | 고를 수 있는 모델 이름(대화창의 선택지). 목록에 없는 이름도 받는다 |
+| `warm()` | 첫 답이 늦지 않도록 미리 준비한다(프로세스 띄우기) |
+| `alive()`, `fresh()` | 프로세스가 떠 있는지, 이어 갈 대화가 없는지(다음 답이 새 대화를 시작하는지) |
+| `forget_session()` | 세션을 버린다. 다음에 쓸 때 새 대화로 시작한다 |
+| `reset()` | 대화를 처음부터 다시 시작한다(세션을 버리고 새 대화로 다시 띄운다) |
+| `close()` | 하위 프로세스를 정리한다. 세션은 남긴다 |
+| `describe()` | 대화창에 보여 줄 지금 설정(`provider`, `model`, `effort`. 비밀 값 제외) |
+
+- 프로바이더마다 이름(`name`), 표시 이름(`label`), 기본 모델(`default_model`), 받는 생각 깊이(`efforts`, 지금은 둘 다 `low`, `medium`, `high`, `xhigh`, `max`), 프로세스를 띄울 때마다 시스템 프롬프트를 받는지(`prompt_on_start`)를 정한다.
+- 프로바이더는 시스템 프롬프트를 문자열이 아니라 함수(`prompt(fresh)`, 대화의 `Chat.prompt`)로 받는다. 기억과 추가 프롬프트가 바뀌면 내용도 바뀌므로, 프롬프트가 필요할 때마다 이 함수를 불러 지금 프롬프트를 쓴다. 인자 `fresh`는 새 대화를 시작하는지이며, 그러면 최근 대화 기록도 붙는다.
+- 서버 설정은 프로바이더마다 다른 키-값으로 받는다(`--llm-config`의 `providers.<이름>`). 비밀 값은 값 대신 파일 경로로 받는다.
+
+**`StreamProvider`** (`llm/__init__.py`): 두 프로바이더의 공통 부분이다. stream-json으로 대화하는 명령줄 도구를 하나 띄워 두고, 표준 입력에 사용자 말을 JSON 한 줄씩 넣고 표준 출력의 JSON 줄을 읽어 답을 받는다. 매번 새로 띄우지 않으므로 둘째 답부터 빠르다.
+
+- 하위 클래스는 실행 인자(`command(resume)`), 사용자 말 한 줄의 모양(`user_line(text)`), 출력 한 줄의 해석(`parse(event)`)을 정한다. 필요하면 환경 변수(`environment()`)와, 시스템 프롬프트를 첫 메시지로 넣어야 할 때의 그 내용(`setup_message(prompt)`)도 정한다. `parse`는 글자 조각, 턴의 끝(세션 ID와 오류), 무시할 줄 중 하나로 답한다.
+- 대화 세션 ID를 `<상태 폴더>/<이름>.json`(`claude-code.json`, `agy.json`)에 남겨, 프로세스가 끝나거나 서버를 다시 띄워도 같은 대화를 잇는다. 작업 폴더는 `<상태 폴더>/<이름>/` 빈 폴더다.
+- 프로세스를 다시 띄우는 것은 처음 쓸 때, 모델이나 생각 깊이를 바꿀 때, 프로세스가 죽었을 때뿐이다. 그때도 저장한 세션을 이어 붙인다. 이어 가기로 띄우는 데 실패하면 세션을 버리고 새 대화로 띄운다. 기억이 늘거나 추가 프롬프트가 바뀌어도 다시 띄우지 않는다(위 "맥락과 기억"의 알림).
+- 새 대화를 시작할 때 `setup_message`가 내용을 돌려주면 그것을 첫 메시지로 넣고, 그 답은 버린다(`agy`가 쓴다).
+- 프로바이더마다 잠금이 하나 있어 답 만들기, 다시 띄우기, 세션 버리기가 겹치지 않는다.
+- 하위 프로세스의 표준 오류는 서버 로그에 남기고 마지막 20줄을 들고 있다가, 프로세스가 끝나면 마지막 줄을 오류 메시지에 넣는다.
+- 새 프로바이더를 더하려면 `StreamProvider`(또는 `Provider`)를 상속한 클래스를 만들어 `kinds()`에 등록하고, NixOS 모듈에 그 프로바이더의 옵션과 `chat.default.provider` 선택지를 더한다. API 키를 쓰는 프로바이더도 이 방식으로 더할 수 있다.
+
+**`claude-code` 프로바이더** (`llm/claude_code.py`): 사용자가 설치하고 로그인한 Claude Code를 헤드리스 모드로 띄워 두고 대화한다. API 키 대신 Claude Code에 로그인한 구독을 쓰며, 사용량은 사용자의 플랜에서 차감된다. 실행하는 명령은 다음과 같다.
+
+```
+claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages \
+  --tools WebSearch,WebFetch --allowedTools WebSearch,WebFetch --setting-sources "" --strict-mcp-config --disable-slash-commands \
+  --system-prompt <시스템 프롬프트> --system-prompt-snapshot off \
+  --model <모델> --effort <생각 깊이> [--resume <세션 ID>]
+```
+
+- 입력 한 줄은 `{"type":"user","message":{"role":"user","content":".."}}`다. 답은 `--include-partial-messages`의 글자 조각(`stream_event`의 `text_delta`)이 나오는 대로 넘기고, 턴의 끝(`result`)에서 세션 ID를 받는다.
+- 대화 상대로 쓰므로 Claude Code의 기능은 대부분 끈다. 설정 파일(`--setting-sources ""`), MCP 서버(`--strict-mcp-config`), 슬래시 명령을 쓰지 않고, 시스템 프롬프트도 Claude Code 기본 프롬프트 대신 대화가 만든 프롬프트로 바꾼다.
+- 내장 도구는 웹 검색(`WebSearch`)과 웹 페이지 읽기(`WebFetch`)만 남긴다(`--tools WebSearch,WebFetch`). `-p` 모드에서는 도구 사용을 승인할 사람이 없으므로 이 둘은 미리 허용한다(`--allowedTools WebSearch,WebFetch`). 시험에서 Claude Code가 알린 도구 목록은 정확히 `WebFetch`, `WebSearch` 둘이었고, 모델이 `WebSearch`를 불러 답했다(그 시험의 답은 약 17초). 검색한 답 끝에는 Claude Code가 `Sources:` 링크 목록을 붙이며, 서버가 이를 덱 자막과 TTS 문장에서 뺀다(위 "웹 검색과 출처 목록"). 검색하면 답이 몇 초에서 십여 초 늦어진다.
+- 모델과 생각 깊이는 늘 명령줄로 넘긴다. Claude Code의 기본 모델이 바뀌어도 대화의 모델이 따라 바뀌지 않게 하기 위해서다. 대화창의 선택지로 보여 주는 모델은 `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`이고, 기본 모델은 `claude-opus-5-5`다. 별칭(`sonnet` 등)은 Claude Code가 그때그때 가리키는 모델로 바뀌므로 전체 모델 ID를 쓰는 것을 권한다.
+- 시스템 프롬프트는 프로세스를 띄울 때만 넘길 수 있다. 프로세스를 띄울 때마다(세션을 이어 갈 때도) 지금의 시스템 프롬프트를 넘긴다(`prompt_on_start`). 이미 떠 있는 프로세스에는 바뀐 추가 프롬프트와 기억 지우기를 알림으로 전한다.
+- `--system-prompt-snapshot off`가 필요하다. Claude Code는 기본으로(`--system-prompt-snapshot on`) 대화의 첫 요청에서 시스템 프롬프트를 기록해 두고, `--resume`으로 이어 갈 때도 새로 넘긴 `--system-prompt` 대신 기록한 것을 다시 쓴다. 이를 끄지 않으면 프로세스를 다시 띄워도 새 기억과 바뀐 추가 프롬프트가 시스템 프롬프트에 들어가지 않는다([02-progress.md](02-progress.md) 2.13절).
+- 대화가 길어지면 Claude Code가 스스로 앞부분을 요약해 줄인다(자동 압축). 서버는 따로 맥락 길이를 다루지 않는다.
+- 하위 프로세스에는 `CLAUDECODE`로 시작하는 환경 변수와 `CLAUDE_CODE_ENTRYPOINT`를 넘기지 않는다. Claude Code 안에서 서버를 띄웠을 때 하위 `claude`가 자신을 중첩 실행으로 보지 않게 하기 위해서다. 자동 업데이트와 필수가 아닌 통신도 끈다(`DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
+- 로그인: 서버를 로그인한 계정으로 돌리면 그 계정의 Claude Code 로그인(`~/.claude`)을 쓴다. 다른 계정(예: 고정 사용자 없는 서비스)으로 돌릴 때는 `claude setup-token`으로 만든 장기 토큰을 파일로 주면(`token_file`) `CLAUDE_CODE_OAUTH_TOKEN`으로 넘긴다. 시험에서 Claude Code가 알린 키 출처는 `apiKeySource: "none"`이었다(API 키가 아니라 구독 로그인으로 답했다).
+
+| 서버 설정(`providers.claude-code`) | 기본값 | 의미 |
+|---|---|---|
+| `binary` | `claude` | Claude Code 실행 파일 |
+| `token_file` | 없음 | 장기 토큰 파일. `$CREDENTIALS_DIRECTORY` 같은 환경 변수를 풀어 쓴다 |
+
+- 측정값(확인됨, PC에서 직접 띄운 서버, 모델 `haiku`, 생각 깊이 `low`): 말을 보내고 첫 문장이 오기까지 약 0.9초, 짧은 답 전체가 1.4초였다. 프로세스를 새로 띄운 뒤 첫 턴은 약 1.8~2.5초, 그 뒤 턴은 약 0.9초였다. 2026-12-15 `claude-haiku-5-5`로 다시 쟀을 때도 미리 띄워 둔 프로세스에서 첫 글자 조각이 약 0.9~1초에 왔다.
+- **로그인에 관한 정책**: Anthropic은 제3자 개발자가 자기 제품에서 claude.ai 로그인을 제공하는 것을 허용하지 않는다. 이 저장소는 로그인을 구현하지 않고, 사용자가 직접 설치하고 로그인한 Claude Code를 실행하기만 한다. 장기 토큰도 사용자가 `claude setup-token`으로 직접 만든다.
+
+**`agy` 프로바이더** (`llm/agy.py`): 실행 계정에 설치하고 로그인한 Antigravity CLI(`agy`)를 stream-json 모드로 띄워 두고 대화한다. 이 저장소는 agy의 로그인도 다루지 않는다. 실행하는 명령은 다음과 같다.
+
+```
+agy --input-format stream-json --output-format stream-json --model <모델> --effort <생각 깊이> \
+  --disable-slash-commands --sandbox [--conversation <대화 ID>] -p=
+```
+
+- `-p`는 바로 뒤의 낱말을 프롬프트로 가져간다. 그래서 빈 값을 붙여 `-p=`로 쓰고 맨 뒤에 둔다. `-p`를 다른 옵션 앞에 두면 바로 뒤의 옵션을 프롬프트로 가져간다([02-progress.md](02-progress.md) 2.13절).
+- 입력 한 줄은 `{"event":"user","message":{"role":"user","content":".."}}`다. 답 조각은 `step_update` 중 `step_type`이 `agent_response`인 것의 `text_delta`이고, 턴의 끝은 `result`(`status` `SUCCESS`, `conversation_id`)다. `status`가 `SUCCESS`가 아니면 실패로 본다.
+- agy에는 시스템 프롬프트를 바꾸는 옵션이 없다. 그래서 새 대화를 시작할 때 첫 메시지로 설정(역할과 규칙, 웹 검색과 웹 페이지 읽기만 쓰라는 지시, 시스템 프롬프트 전문)을 넣고 그 답은 버린다(`setup_message`). 이 메시지에는 '확인' 한 단어로만 답하게 한다. 이어 가는 대화(`--conversation`)에는 이미 들어 있으므로 다시 넣지 않는다. 그래서 `agy`는 새 대화를 시작할 때만 시스템 프롬프트를 받고(`prompt_on_start`가 꺼져 있다), 그 뒤의 추가 프롬프트 변경과 기억 지우기는 알림으로만 받는다.
+- agy의 도구를 골라 끄는 옵션은 없다. 그래서 터미널을 제한하는 `--sandbox`로 띄우고, 빈 작업 폴더(`<상태 폴더>/agy/`)에서 돌리며, 설정 메시지에서 웹 검색(`search_web`)과 웹 페이지 읽기(`read_url_content`)만 쓰고 파일, 터미널, 브라우저 조작 같은 다른 도구는 쓰지 말라고 지시한다. 권한을 묻는 도구 호출은 승인할 사람이 없어 실행되지 않는다. 시험에서 `search_web`은 승인을 묻지 않고 실행되었고 답은 약 10초 걸렸다.
+- 대화창의 모델 선택지는 `agy models`의 출력에서 읽는다. 각 줄의 첫 칸을 이름으로 보고, 이름 끝의 생각 깊이(`-low` 등)를 뗀 뒤 겹치지 않게 한 번만 읽어 둔다. 읽지 못하면 기본 모델(`gemini-4-neon`)만 보여 준다. 생각 깊이는 `--effort`로 따로 넘긴다.
+- 대화 ID를 `<상태 폴더>/agy.json`에 남겨, 프로세스가 끝나거나 서버를 다시 띄워도 `--conversation`으로 같은 대화를 잇는다.
+- 로그인: 서버를 agy에 로그인한 계정으로 돌려야 한다. 고정 사용자 없는 서비스(`DynamicUser`)로는 로그인할 방법이 없어 쓸 수 없다(NixOS 모듈의 assertion이 막는다).
+
+| 서버 설정(`providers.agy`) | 기본값 | 의미 |
+|---|---|---|
+| `binary` | `agy` | Antigravity CLI 실행 파일 |
+
+- 확인한 것(2026-12-15, PC의 agy와 홈서버의 agy 1.5.18): 한 프로세스에서 두 턴을 주고받았고, 대화 ID로 대화를 이어 갔으며, `--effort`가 모델 이름과 따로 적용됐다.
+- 측정값(확인됨, PC에서 띄운 서버, 모델 `gemini-4-neon`, 생각 깊이 `low`): 설정 메시지를 넣어 새 대화를 시작하는 데 약 8초가 걸렸다. 미리 띄워 둔 프로세스에서 첫 글자 조각은 약 4.5~6초에 왔다(`claude-code`는 약 0.9~1초).
+
+**프로바이더를 오간 시험** (2026-12-15, PC에서 띄운 서버, `claude-haiku-5-5`와 `gemini-4-neon`, 생각 깊이 `low`):
+
+- `claude-code`가 알림으로 받은 추가 프롬프트를 프로세스를 다시 띄우지 않고 따랐다.
+- `agy`로 바꾸자 새 대화를 시작하는 데 약 8초가 걸렸고, 앞서 나눈 대화의 맥락(이름, 이야기하던 주제)과 추가 프롬프트를 이어 받았다.
+- `claude-code`로 돌아가자 같은 세션을 이어 갔다.
+- 추가 프롬프트를 지우자 `agy`가 기본 설정대로 답했다.
+- 서버를 다시 띄우자 저장된 프로바이더(`agy`)를 미리 띄워 두고 그 대화를 이어 갔다.
+
+**서버의 대화 옵션**:
+
+| 옵션 | 기본값 | 의미 |
+|---|---|---|
+| `--state-dir` | `.` | 대화 기록, 기억, 추가 프롬프트, LLM 설정과 세션을 남길 폴더(아래 "상태 폴더의 파일") |
+| `--llm-config` | 없음 | LLM 설정 JSON 파일. 쓸 수 있는 프로바이더와 처음 값을 정한다. 주지 않으면 대화를 끄고 대화창과 덱 화면의 접속을 4003으로 거절한다 |
+| `--persona-file` | 짧은 내장 설정 | 기본 설정(시스템 프롬프트의 바탕) 파일. 캐릭터 설정은 여기가 아니라 추가 프롬프트에 넣는다 |
+
+`--llm-config` 파일의 형식은 다음과 같다. `providers`는 쓸 수 있는 프로바이더와 각자의 설정이고(최소 하나), `default`는 대화창에서 아직 고르지 않았을 때의 값이다. 프로바이더 설정의 키는 위 각 프로바이더의 표에 있다.
+
+```json
+{
+  "providers": {
+    "claude-code": {"binary": "/path/to/claude"},
+    "agy": {"binary": "/path/to/agy"}
+  },
+  "default": {"provider": "claude-code", "model": "claude-sonnet-5-5", "effort": "low"}
+}
+```
+
+PC에서 직접 띄울 때는 실행 계정의 Claude Code와 agy 로그인을 쓴다.
+
+```bash
+./dist/toss-assistant/bin/toss-assistant --token-file <토큰 파일> --state-dir <상태 폴더> --llm-config <LLM 설정 파일>
+```
+
+**상태 폴더의 파일** (`--state-dir`, NixOS 모듈에서는 `/var/lib/toss-assistant`):
+
+| 파일 | 내용 |
+|---|---|
+| `chat.json` | 대화 기록(최근 200개). 대화창에 보여 주고, 프로바이더를 바꿀 때 새 대화에 최근 기록을 넘긴다 |
+| `memory.json` | 기억한 사실(최근 100개) |
+| `custom-prompt.txt` | 추가 프롬프트. 없으면 추가 프롬프트가 없다 |
+| `llm.json` | 지금 쓰는 프로바이더, 모델, 생각 깊이와, 알림의 변경 번호(`versions`)와 프로바이더마다 반영한 번호(`applied`) |
+| `claude-code.json`, `agy.json` | 프로바이더마다의 세션 ID(`session_id`) |
+| `claude-code/`, `agy/` | 프로바이더마다의 빈 작업 폴더 |
+
+**NixOS 모듈의 대화 옵션**: 서비스에서는 `chat`을 켜고 쓸 프로바이더를 켠다. 모듈이 켠 프로바이더와 실행 파일로 `--llm-config` JSON을 만들어 넘기고, 그중 무엇을 어떤 모델과 생각 깊이로 쓸지는 대화창이 실행 중에 바꾼다(위 "LLM 설정"). Claude Code는 nixpkgs의 `claude-code`를 쓰며 비자유 라이선스라 허용해 두어야 한다. 이 저장소의 `toss-assistant` 패키지에는 Claude Code도 agy도 넣지 않는다.
+
+```nix
+services.toss-assistant = {
+  enable = true;
+  tokenFile = "/path/to/token";
+  openFirewall = true;
+  user = "alice";   # Claude Code와 agy에 로그인한 계정. 그 계정의 로그인을 그대로 쓴다
+  chat = {
+    enable = true;
+    claudeCode.enable = true;
+    agy.enable = true;
+    default = { provider = "claude-code"; model = "claude-sonnet-5-5"; effort = "low"; };   # 처음 값. 이후에는 대화창에서 바꾼다
+  };
+};
+nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
+```
+
+| 옵션 | 기본값 | 의미 |
+|---|---|---|
+| `services.toss-assistant.user` | `null` | 서비스를 실행할 기존 계정. 주면 그 계정으로 실행하고 `HOME`도 그 계정의 홈이라, 그 계정의 Claude Code(`~/.claude`)와 agy(`~/.config/antigravity`) 로그인을 그대로 쓴다. `null`이면 고정 사용자 없이(`DynamicUser`) 실행한다 |
+| `services.toss-assistant.chat.enable` | `false` | 대화를 켠다. 끄면 서버를 `--llm-config` 없이 띄운다 |
+| `services.toss-assistant.chat.persona` | `null` | 기본 설정(`null`이면 짧은 내장 설정. `--persona-file`로 넘긴다). 캐릭터 설정은 여기가 아니라 대화창에서 바꾸는 추가 프롬프트에 넣으며, 추가 프롬프트는 상태 폴더에 남는다. Nix 스토어에 들어가므로 비밀을 넣지 않는다 |
+| `services.toss-assistant.chat.default.provider` | `"claude-code"` | 대화창에서 아직 고르지 않았을 때 쓸 프로바이더(`"claude-code"`, `"agy"`). 켠 프로바이더여야 한다 |
+| `services.toss-assistant.chat.default.model` | `null` | 대화창에서 아직 고르지 않았을 때 쓸 모델(`null`이면 프로바이더의 기본 모델) |
+| `services.toss-assistant.chat.default.effort` | `"low"` | 대화창에서 아직 고르지 않았을 때 쓸 생각 깊이(`"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`). 낮을수록 빨리 답해 말로 주고받는 대화에 맞는다 |
+| `services.toss-assistant.chat.claudeCode.enable` | `true` | `claude-code` 프로바이더를 쓸 수 있게 한다 |
+| `services.toss-assistant.chat.claudeCode.package` | `pkgs.claude-code` | `claude-code` 프로바이더가 쓸 Claude Code 패키지(비자유) |
+| `services.toss-assistant.chat.claudeCode.tokenFile` | `null` | `claude setup-token`이 출력한 장기 토큰을 한 줄로 담은 파일. `user`가 `null`일 때 필요하다 |
+| `services.toss-assistant.chat.agy.enable` | `false` | `agy` 프로바이더를 쓸 수 있게 한다. agy에 로그인한 계정을 `user`로 줘야 한다 |
+| `services.toss-assistant.chat.agy.package` | `null` | `agy`를 담은 Antigravity CLI 패키지(`null`이면 `binary`를 쓴다) |
+| `services.toss-assistant.chat.agy.binary` | `"/run/current-system/sw/bin/agy"` | `package`가 `null`일 때 쓸 `agy` 실행 파일 경로 |
+
+- 예전에 있던 `chat.provider`, `chat.model`, `chat.effort`, `chat.extraOptions`는 없앴다. 프로바이더, 모델, 생각 깊이는 Nix에 고정하지 않고 대화창에서 바꾸며, Nix에는 처음 값(`chat.default`)만 둔다.
+- 평가 단계의 assertion이 다음을 막는다. 대화를 켜고 프로바이더를 하나도 켜지 않은 경우, `chat.default.provider`가 켜지 않은 프로바이더인 경우, `claude-code`를 켜고 `user`도 `chat.claudeCode.tokenFile`도 없는 경우, `agy`를 켜고 `user`가 없는 경우다.
+- `user`를 주면 서비스를 그 계정으로 실행하고 `HOME`을 그 계정의 홈으로 두며, 그 홈에 쓸 수 있게 한다(`ReadWritePaths`). Claude Code(`~/.claude`)와 agy가 홈 아래에 로그인 정보와 상태를 쓰기 때문이다. 상태 폴더는 이때도 `/var/lib/toss-assistant`다.
+- `user`가 `null`이면 고정 사용자 없이(`DynamicUser`, `ProtectHome`) 실행하고 `HOME`은 상태 폴더라 Claude Code의 상태(`~/.claude`)도 그 안에 남는다. 이때 `claude-code`는 장기 토큰(`chat.claudeCode.tokenFile`)으로 로그인하고, `agy`는 쓸 수 없다.
+- Claude Code 장기 토큰도 공유 토큰처럼 systemd `LoadCredential`(`claude-token`)로 root가 읽어 서비스에 넘긴다. 파일은 root만 읽을 수 있게(0600) 두며, Nix 스토어에는 들어가지 않는다. 모듈이 만든 LLM 설정 JSON에는 토큰 대신 `$CREDENTIALS_DIRECTORY/claude-token`이라는 경로만 들어간다.
+- 서버에 올리는 순서(사용자가 서버에서 실행): Claude Code와 agy에 로그인한 계정을 `user`로 주고 두 프로바이더를 켠 뒤 `sudo nixos-rebuild switch`로 적용한다. 그 뒤 대화창에서 추가 프롬프트를 넣는다. 고정 사용자 없이 돌리려면 그 대신 `claude setup-token`으로 장기 토큰을 만들어 root 소유 0600 파일로 두고 `chat.claudeCode.tokenFile`에 준다(이때 `agy`는 쓸 수 없다).
+- 확인한 것: 위와 같은 설정이 평가되고, 모듈이 만든 LLM 설정 JSON이 기대한 모양(켠 프로바이더의 실행 파일과 `default`)인 것을 확인했다. 서버에 올리지는 않았다.
+
+**대화창**: PC의 `toss-connector` 웹 콘솔에 있는 "어시스턴트" 칸이다. "서버 설정"에 서버 주소(`ws://<서버 주소>:7881`)와 공유 토큰을 넣으면 커넥터가 서버에 대화창으로 접속한다. 상태 글에는 서버의 프로바이더, 모델, 생각 깊이와 기억한 사실 수가 나오고(서버가 `llm`을 보내면 바로 바뀐다), "대화 초기화"와 "기억 지우기" 버튼이 있다. 프로바이더, 모델, 생각 깊이와 추가 프롬프트를 바꾸는 화면은 아직 없다. 설정 파일(`assistant.json`), 화면 동작, 웹 콘솔 API(`/api/assistant`, `/api/assistant/forget` 등)는 [04-host-link.md](04-host-link.md) 4.10절 "어시스턴트 대화창"에 있다.
+
+- **대화도 LAN에서 암호화 없이 오간다.** 대화창과 서버의 연결도 평문 WebSocket(`ws://`)이고 공유 토큰으로만 접속을 거른다. 커넥터는 아직 `wss://`를 지원하지 않는다. 대화 기록과 기억한 사실은 서버의 상태 폴더에 남는다.
+- 확인한 것: PC에서 직접 띄운 서버로 대화가 오갔고(위 측정값), 서버를 다시 띄워도 같은 대화를 이어 갔다. 커넥터는 `curl`로 설정 저장(0600), 접속 직후의 대화 기록 수신, `say`와 답의 흐름, 롱 폴링, 틀린 토큰과 `ws://`가 아닌 주소의 거절을 확인했다. 웹 콘솔 화면은 브라우저에서 보지 않았다. 모듈은 평가까지만 했고 홈서버에는 아직 올리지 않았다.
+- 표정과 동작은 2026-12-15 덱을 USB 네트워크로 PC에서 띄운 시험 서버에 잠시 연결해 확인했다([02-progress.md](02-progress.md) 2.12절). 홈서버의 `toss-assistant`는 아직 이 버전으로 바꾸지 않았다. 그때까지 덱의 `AssistantLink`는 홈서버에서 접속을 거절당하고, 화면에 아무것도 띄우지 않은 채 3초마다 다시 시도한다(표정만 바뀌지 않고 다른 동작에는 영향이 없다).
+- 맥락과 기억, 덱 자막, 추가 프롬프트도 2026-12-15 PC에서 띄운 시험 서버로 확인했다([02-progress.md](02-progress.md) 2.12절). 같은 날 `agy` 프로바이더, 프로바이더마다 계속 띄워 두는 세션, 알림, 실행 중에 바꾸는 LLM 설정도 PC에서 띄운 서버로 확인했다(위 "프로바이더를 오간 시험"). NixOS 모듈은 새 옵션(`user`, `chat.claudeCode`, `chat.agy`, `chat.default`)으로 평가하고 만든 JSON을 확인했다. 웹 콘솔의 프로바이더·모델·생각 깊이·기억 수 표시와 "기억 지우기" 버튼은 브라우저에서 보지 않았다(JavaScript 문법 검사와 `cargo build`만 했다). 홈서버에서 도는 것은 아직 이전 시험 인스턴스라, 새 `toss-assistant`를 올리기 전에는 홈서버에서 이 기능들이 동작하지 않는다.
+
 ### 데몬–UI 통신 프로토콜
 
 두 프로세스는 WebSocket(`ws://127.0.0.1:7878`)으로 JSON 텍스트 메시지를 주고받는다. 스펙 정본은 `src/app/tossd/src/ui_proto.rs` 상단에 있다. 데몬은 상태가 **변경될 때만** 푸시하며, 새로 접속한 UI 클라이언트에는 현재 전체 스냅샷을 보낸다.
@@ -860,11 +1549,15 @@ src/scripts/tf-ssh.sh 'rc-service tossd stop; tossd --sp-probe 60; rc-service to
 | 데몬 → UI | `audio` | 호스트의 음량 믹서 상태(호스트 ID → 출력 장치·앱 목록). 변경 시 전체 전송 |
 | 데몬 → UI | `audio_levels` | 음량 레벨(호스트 ID → 앱·출력 장치별 0~1). **배치된 음량 믹서가 가리키는 호스트만** 약 0.1초마다 변경 시 전송 |
 | 데몬 → UI | `state` | 시스템 상태: 호스트명(`host`), IP(`ip`), USB·유선·무선 링크 상태(`links`), 인터페이스별 IP·MAC·속도(`net`). 변경 시만 전송 (온도, 로드, 메모리 등 리소스 수치는 `meters`·`meter_values`로 전달) |
-| 데몬 → UI | `device` | 덱 하드웨어 제어 상태: 화면 밝기와 범위, 전원/절전 가능 여부(`can_power`), SSH 활성 여부(`ssh`) 및 제어 가능 여부(`can_ssh`), 화면 테마(`look`), 자동 절전 여부(`auto_sleep`). 변경 시만 전송 |
+| 데몬 → UI | `device` | 덱 하드웨어 제어 상태: 화면 밝기와 범위, 전원/절전 가능 여부(`can_power`), SSH 활성 여부(`ssh`) 및 제어 가능 여부(`can_ssh`), 화면 테마(`look`), 자동 절전 여부(`auto_sleep`), 화면 모드(`mode`: `deck`, `assistant` 등. 저장된 값이 없으면 `deck`), 어시스턴트 모델 폴더 이름(`assistant_model`. 비어 있으면 기본 모델), 얼굴 추적 여부(`face_tracking`. 저장된 값이 없으면 `true`), 카메라 옆 LED 밝기(`camera_led`, 0~100. 저장된 값이 없으면 50). 변경 시만 전송 |
 | UI → 데몬 | `ssh` | 덱 SSH 활성화/비활성화 요청(`on`). 실제 반영 결과는 `device`의 `ssh` 필드로 회신 |
 | UI → 데몬 | `brightness` | 화면 밝기 변경(`value`). `keep`이 true면 파일에 저장해 재부팅 후에도 유지(드래그 중엔 false, 릴리스 시 true) |
 | UI → 데몬 | `sleep` | 덱 절전 진입 요청. 화면이 꺼지고 UI가 종료된다. 전원 버튼이나 PC의 `wake`로 깨어난다 |
 | UI → 데몬 | `auto_sleep` | 연결된 PC가 없을 때의 자동 절전 켜기/끄기(`on`). 덱에 저장되며 결과는 `device`의 `auto_sleep`으로 회신 |
+| UI → 데몬 | `mode` | 화면 모드 변경(`mode`, 예: `{"type":"mode","mode":"assistant"}`). 데몬은 이름 형식(소문자, 숫자, `-`, `_`로 된 1~32자, `device::valid_mode`)만 확인해 덱에 저장하고, 어떤 모드가 있는지는 UI가 정한다. 결과는 `device`의 `mode`로 회신하며, 형식이 틀려 거절해도 현재 값을 다시 보낸다 |
+| UI → 데몬 | `assistant_model` | 어시스턴트 모드의 Live2D 모델 변경(`name`: `/usr/share/toss/live2d/` 아래 폴더 이름, 예: `{"type":"assistant_model","name":"<폴더>"}`). 빈 문자열이면 저장된 값을 지우고 기본 모델(이름순 첫 폴더)로 돌아간다. 데몬은 이름 형식(128바이트 이하, `/`·`\`·제어 문자 없음, `.`으로 시작하지 않음, `device::valid_model`)만 확인해 덱에 저장하고, 폴더가 실제로 있는지는 UI가 확인한다. 결과는 `device`의 `assistant_model`로 회신 |
+| UI → 데몬 | `face_tracking` | 어시스턴트 모드의 얼굴 추적(앞면 카메라) 켜기/끄기(`on`, 예: `{"type":"face_tracking","on":false}`). 덱에 저장되며 결과는 `device`의 `face_tracking`으로 회신. 카메라는 UI(`FaceTracker`)가 다루고 데몬은 값만 저장한다 |
+| UI → 데몬 | `camera_led` | 카메라 옆 LED 밝기(`level` 0~100, `keep`, 예: `{"type":"camera_led","level":30,"keep":true}`). `keep`이 true일 때만 덱에 저장한다(슬라이더를 끄는 동안에는 false). 결과는 `device`의 `camera_led`로 회신. LED는 UI(`FaceTracker.ledLevel`)가 켠다 |
 | UI → 데몬 | `active` | 화면을 만지고 있음을 알림(자동 절전까지의 시간을 다시 센다). UI는 10초에 한 번만 보낸다. 다른 메시지도 같은 효과가 있다 |
 | UI → 데몬 | `power_off` | 덱 전원 종료 요청 |
 | 데몬 → UI | `wifi` | Wi-Fi 상태: 사용 가능 여부, 단계(`idle`·`connecting`·`connected`·`failed`), 연결 AP와 IP·주파수·보안·신호 세기, 스캔 중 여부, 실패 사유, 스캔된 AP 목록(SSID, 키, 신호, 보안 방식, 저장 여부). 변경 시만 전송 |
@@ -942,7 +1635,7 @@ src/scripts/tf-ssh.sh 'rc-service tossd stop; tossd --sp-probe 60; rc-service to
 
 ### 왜 이런 구조로 나눴나
 
-- **UI는 컴파일이 필요 없다.** QML 파일을 그대로 기기에 올리면 Qt 런처가 해석해 실행한다. 기기 Qt 버전에 맞춰 C++ 크로스 컴파일 환경을 구축할 필요가 없다.
+- **UI는 컴파일이 필요 없다.** QML 파일을 그대로 기기에 올리면 Qt 런처가 해석해 실행한다. 기기 Qt 버전에 맞춰 C++ 크로스 컴파일 환경을 구축할 필요가 없다. 예외는 QML로 할 수 없는 Live2D 렌더링으로, 이 부분만 C++ 모듈로 따로 빌드해 이미지에 넣는다(위 "Live2D 모듈").
 - **데몬은 기기 라이브러리에 의존하지 않는다.** 단일 정적 바이너리라 Nix로 재현 가능하게 빌드하기 쉽다.
 - **UI 프로세스가 죽어도 상태가 유지된다.** 모든 상태는 데몬이 들고 있어 UI가 재실행돼 재접속하면 전체 상태를 다시 받는다. 반대로 데몬이 죽으면 UI는 안내 화면을 띄우고 자동 재접속을 시도한다(확인됨, 2초 간격 재시도). 이때 열려 있던 설정 패널, 확인 다이얼로그, 편집 모드는 모두 닫힌다(위 "UI 구성" 참고).
 - **권한 분리가 깔끔하다.** UI는 비루트 `kiosk`, 데몬은 비루트 `tossd` 사용자로 실행한다. 시스템 제어가 필요한 작업만 데몬에 맡기고 최소한의 통로만 열었다(밝기는 sysfs 파일 그룹 권한, 절전·전원·SSH는 명령 5종만 받는 root 헬퍼 — 위 "화면 밝기, 절전, 전원 끄기").
@@ -955,7 +1648,7 @@ devshell에 Rust 툴체인(`rustc`, `cargo`, 타깃 musl std 포함)이 들어 �
 
 | 작업 | 명령 |
 |---|---|
-| 데몬 단위 테스트 (PC) | `cd src/app/tossd && cargo test` (38개: 레이아웃 규칙과 편집·저장, UI 접속, 호스트와 페어링, Wi-Fi, 밝기와 전원, SSH, 상태 버전과 리소스, 원자적 파일 저장) |
+| 데몬 단위 테스트 (PC) | `cd src/app/tossd && cargo test` (71개: 레이아웃 규칙과 편집·저장, UI 접속, 호스트와 페어링, Wi-Fi, 밝기와 전원, SSH, 화면 모드와 어시스턴트 모델·얼굴 추적 설정 저장, 상태 버전과 리소스, 원자적 파일 저장 등) |
 | 리소스 미터 테스트·기기 수집 항목 조회 | `cd src/app/meter && cargo test` (4개), `cargo run --example show` |
 | 데몬 로컬 실행 (PC) | `cd src/app/tossd && cargo run` (PC `127.0.0.1:7878` 바인딩) |
 | 카드 리더 시험 (기기) | `tossd --sp-probe <초>`: 결제 보안 프로세서에 연결해 펌웨어 버전과 읽힌 카드(마그네틱은 트랙 길이만, NFC는 슬롯별 폴링 결과와 카드 ID가 든 활성화 응답)를 출력. 데몬과 같은 포트를 쓰므로 데몬을 멈추고 실행한다(3.16절 "카드 리더") |
@@ -968,6 +1661,8 @@ devshell에 Rust 툴체인(`rustc`, `cargo`, 타깃 musl std 포함)이 들어 �
 | UI 로그 (QML 에러) | `src/scripts/tf-ssh.sh 'grep -v "^00:" /var/log/kiosk.log'` |
 
 `app-push.sh`는 이미지를 굽지 않고 기기 파일만 덮어씌우는 개발용 스크립트다. UI는 수 초 안에 재시작된다. QML 파일은 기존 디렉터리 위에 덮어쓰므로 저장소에서 삭제한 파일은 기기에 남아 있다가 다음 이미지 플래싱 시 정리된다. 푸시 시 파일 mtime을 현재 시각으로 갱신한다: Qt QML 컴파일 캐시(`/home/kiosk/.cache`)는 mtime만 보고 유효성을 판단하므로 mtime이 같고 내용만 다른 파일을 수동 복사하면 이전 캐시가 그대로 뜰 수 있기 때문이다. 변경을 영구 반영하려면 `src/scripts/deploy.sh userdata`로 플래싱한다(3.6절).
+
+**새로 만든 파일은 이미지에 굽기 전에 git 인덱스에 올린다**(커밋하지 않을 때도 최소한 `git add -N <파일>`). flake는 git이 추적하는 파일만 Nix 스토어로 복사하므로, 인덱스에 없는 새 파일은 경고 없이 이미지에서 빠진다. `app-push.sh`는 작업 트리의 UI 폴더(`src/app/ui`)를 git과 상관없이 통째로 복사하므로 이 문제가 드러나지 않는다. 푸시로는 잘 되던 화면이 플래싱 뒤에 깨지면(예: 새 QML 파일을 찾지 못함) 먼저 이것을 확인한다.
 
 데몬에 의존 크레이트를 추가했다면 `src/app/tossd/Cargo.lock`도 함께 커밋해야 한다. Nix 빌드는 이 lock 파일의 해시로 크레이트를 검증한다. C 코드가 포함된 크레이트는 크로스 C 컴파일러 설정이 추가로 필요해지므로 가급적 피하는 편이 좋다.
 
@@ -996,7 +1691,7 @@ UI (`src/app/ui/`):
 
 | 모듈/파일 | 역할 | 앱 추가 시 |
 |---|---|---|
-| `Main.qml` | 루트 윈도우. 아래 컴포넌트들을 조립하고 이벤트를 연결(편집 모드 전환, 추가 시트 및 레이아웃 변경 요청 전송, 확인 다이얼로그 호출, 데몬 단절 시 오버레이 닫기) | 수정 불필요 |
+| `Main.qml` | 루트 윈도우. 아래 컴포넌트들을 조립하고 이벤트를 연결(편집 모드 전환, 추가 시트 및 레이아웃 변경 요청 전송, 확인 다이얼로그 호출, 데몬 단절 시 오버레이 닫기). 화면 모드 목록(`modes`), 지금 모드(`mode`: `device.mode`, 목록에 없으면 `deck`), 모드 목록 열림(`modeOpen`), 모드 선택(`pickMode`), 모델 폴더 목록(`ModelFolders` 하나)과 지금 어시스턴트 모델(`assistantModel`: `device.assistant_model`, 목록에 없으면 첫 폴더)도 여기 있다 | 수정 불필요(화면 모드를 더할 때는 `modes`에 항목 추가) |
 | `shell/` | UI 셸 프레임워크 (아래 표 참고) | `WidgetSlot.qml`에 1줄 추가 |
 | `kit/` | UI 컴포넌트 라이브러리. 토큰 `Theme`과 버튼, 디스플레이, 인디케이터 등 포함. 모든 스타일은 여기서 결정됨 (아래 "컴포넌트") | 가져다 사용 |
 | `widgets/` | 위젯 종류별 QML 컴포넌트 및 공통 베이스 (아래 표 참고) | 파일 1개 추가 |
@@ -1006,7 +1701,10 @@ UI (`src/app/ui/`):
 | 파일 | 역할 |
 |---|---|
 | `DaemonLink` | 데몬 통신 브리지. 수신 상태를 프로퍼티로 노출하고(`pages`, `hosts`, `values`, `meters`, `wifi`, `device` …), 송신은 모두 메서드로 제공(`action`, `layoutMove`, `wifiConnect` …). 이름과 설명은 파일 상단 주석 참고 |
-| `TopBar` | 상단바: 시각·날짜, 인터페이스 상태 아이콘 인디케이터, 설정 버튼 |
+| `TopBar` | 상단바: 시각·날짜, 인터페이스 상태 아이콘 인디케이터, 모드 버튼(`modeGlyph`, `modeOpen`, `modeMenu()`), 설정 버튼 |
+| `ModeMenu` | 모드 버튼 아래로 펼쳐지는 화면 모드 목록(`DropSheet`). `modes`와 `current`를 받고 줄을 누르면 `picked(id)`, 바깥을 누르면 `dismissed()` |
+| `AssistantStage` | 어시스턴트 모드 화면: `Main`이 넘긴 모델 폴더(`folder`)의 `*.model3.json`을 `Live2DStage`에 넘겨 `Loader`로 띄우고, 읽기 상태와 오류를 디스플레이에 표시 |
+| `Live2DStage` | 어시스턴트 모드의 렌더러 부분. `Live2D` 모듈의 `Live2DView`, 터치로 시선 옮기기, `FaceTracker`로 얼굴 따라보기와 `TRACKING` 표시등, `AssistantLink`로 받은 감정에 맞춘 표정·기분·고개 동작(감정별 낱말 `moods`, 기본 동작 `gestures`, 답이 끝나고 10초 뒤 평소 얼굴로 돌리는 타이머), 아래쪽 디스플레이의 자막(`AssistantLink.text`, 같은 타이머로 숨긴다). `Live2D` 모듈을 가져오는 유일한 파일 |
 | `EditBar` | 편집 모드 상단바: `+` 및 `DONE` |
 | `Pager` | 페이지와 타일 치수. `link`(`DaemonLink`)에서 레이아웃을 읽어 렌더링하고 편집 모드 중 배치 가이드와 드래그 프리뷰를 그림. 편집 완료 시 시그널 발생(`moved`, `resized`, `removed(target, info)`, `renameAsked`, `buttonAddAsked`) |
 | `Placed` | 페이지에 배치된 요소 1개(랙 또는 복합 위젯)의 위치와 편집 모드 오버레이(드래그, `×`, 랙 핸들·라벨·슬롯별 `+` 및 `×`) |
@@ -1017,13 +1715,15 @@ UI (`src/app/ui/`):
 | `LinkLost` | 데몬 연결 끊김 오버레이 |
 | `DropSheet` | 상단바 아래로 펼쳐지는 패널 베이스: 블라인드 펼침 애니메이션, 전면 패널과 일체화된 배경, 터치 통과 차단 |
 | `DropPanel` | `DropSheet`에 헤더(뒤로가기 버튼, 제목, 우측 슬롯)와 온스크린 키보드 높이에 맞춰 줄어드는 콘텐츠 영역을 추가한 컨테이너. 설정 패널·추가 시트 공용 프레임 |
-| `SettingsPanel` | 설정 패널: 설정 하위 페이지 전환, 페어링 모드 활성/비활성, 삭제 확인 요청 |
+| `SettingsPanel` | 설정 패널: 설정 하위 페이지 전환(어시스턴트 모델 화면 `models` 포함. 목록은 `Main`이 `models`, `assistantModel`로 넘긴다), 페어링 모드 활성/비활성, 삭제 확인 요청 |
 | `SettingsMain` | 설정 루트 페이지(목록) |
 | `SettingsSection`, `SettingsRow` | 설정 섹션 및 개별 행. 제목·설명, 우측 컨트롤, 진입 화살표(`chevron`) 배치 |
 | `SettingsList` | 설정 목록 컨테이너: 라벨·액션 버튼(`keyText`가 비어 있으면 버튼을 그리지 않음), 연한 패널 내 스크롤 목록, 빈 상태 안내. 목록 갱신 시에도 스크롤 위치와 누른 행 상태 유지 |
 | `WifiPage`, `WifiJoin` | Wi-Fi 화면: 연결 상태와 AP 목록, 개별 AP 접속/삭제 |
 | `DevicesPage`, `DevicePage`, `PairPage` | 기기 관리 화면: 페어링 PC 목록, 개별 PC 상세 정보/해제, 신규 페어링 |
 | `VaultPage` | 연동 서비스 상세 화면(설정의 INTEGRATIONS): 덱 금고 키 상태, 금고를 쓰도록 허용한 PC와 해제, 키 삭제 |
+| `ModelsPage` | 어시스턴트 모델 화면(설정의 ASSISTANT, 제목 `ASSISTANT MODEL`): `ModelFolders`의 폴더 목록(`SettingsList`), 지금 모델에 인디케이터, 누르면 `picked(name)` → `DaemonLink.setAssistantModel` |
+| `ModelFolders` | Live2D 모델 폴더 목록(`/usr/share/toss/live2d/`, 이름순): `names`, `ready`, `pick(name)`, `folder(name)`. `Main.qml`이 하나만 만들어 `AssistantStage`와 설정 패널에 넘긴다 |
 | `CardsPage`, `CardAddPage` | 카드 화면(설정의 CARDS): 등록한 카드 목록과 삭제 요청, 카드 등록(읽힌 카드에 연결할 PC 명령 선택) |
 | `CardNotice` | 등록한 카드를 인식했을 때 화면 가운데에 잠깐 띄우는 알림(`cards.last_seq`가 바뀔 때) |
 | `KeyValueRows` | 디스플레이 내부 Key-Value 표 (정보 시트, 페어링 화면의 PC 실행 커맨드) |
@@ -1106,7 +1806,7 @@ UI (`src/app/ui/`):
 | `Marquee` | 한 줄 스크롤 텍스트. 영역을 넘치면 가로로 흐름. `running`으로 필요 시에만 활성화 |
 | `Segments` | 세그먼트 게이지 바. 디스플레이 내부에서 0~1 비율을 칸 수로 표시 |
 | `ProgressBar` | 프로그레스 바. 디스플레이 내부에서 진행률(0~1) 표시 |
-| `Glyph` | 벡터 아이콘. 버튼 위나 아이콘 인디케이터에 사용. 현재 `play`, `pause`, `prev`, `next`, `rew`, `ffwd`, `repeat`, `repeat1`, `shuffle`, `gear`, `usb`, `lan`, `wlan`, `bt`, `core`, `chevron`, `back`, `lock`, 편집용 `close`·`plus`·`grip`, 키보드용 `shift`·`backspace`·`enter`·`hide`·`globe`, Spotify용 `heart`·`hearton`·`queue`·`device`, 음량 믹서용 `speaker`·`mute` 내장. 추가하려면 24×24 좌표계 경로를 `fills`나 `lines`에 정의 |
+| `Glyph` | 벡터 아이콘. 버튼 위나 아이콘 인디케이터에 사용. 현재 `play`, `pause`, `prev`, `next`, `rew`, `ffwd`, `repeat`, `repeat1`, `shuffle`, `gear`, `usb`, `lan`, `wlan`, `bt`, `core`, `chevron`, `back`, `lock`, 편집용 `close`·`plus`·`grip`, 키보드용 `shift`·`backspace`·`enter`·`hide`·`globe`, Spotify용 `heart`·`hearton`·`queue`·`device`, 음량 믹서용 `speaker`·`mute`, 화면 모드용 `deck`·`assistant`·`down` 내장. 추가하려면 24×24 좌표계 경로를 `fills`나 `lines`에 정의 |
 | `Screw` | 나사 머리 (장식용. `WidgetFrame`에서 사용) |
 
 ### 위젯이 전달받는 프로퍼티
@@ -1214,3 +1914,5 @@ CompositeWidget {
 - PC는 덱별로 허용한 액션만 실행한다. 재생 정보, 재생 제어, 리소스 사용량은 기본으로 켜져 있고, 명령 실행은 꺼져 있다. 권한은 웹 콘솔이나 CLI로 변경하며, NixOS에서는 설정에 선언해 고정할 수도 있다.
 - 덱 키와 페어링 기록, 레이아웃, 밝기는 `/data/toss/`에 저장돼 재플래싱 후에도 유지된다(3.15절).
 - 위젯에서 호스트 데이터를 쓰는 방법은 3.17절의 `host`와 `action` 참고.
+- 얼굴 추적과 대화를 맡는 어시스턴트 서버(`toss-assistant`, `src/server/assistant`)는 `toss-connector`와 별개의 프로그램이다. 덱(얼굴 추적과 표정)과 `toss-connector`의 대화창이 각각 서버에 접속하며, 페어링과 암호화 없이 공유 토큰으로만 접속을 거른다(3.16절 "얼굴 추적과 어시스턴트 서버", "어시스턴트 대화").
+- 어시스턴트와 대화: PC에서 `toss-connector console`로 웹 콘솔을 열고 "어시스턴트" 칸의 "서버 설정"에 서버 주소와 공유 토큰을 넣는다(3.16절 "어시스턴트 대화").

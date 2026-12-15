@@ -53,6 +53,25 @@ i = s.rindex("endmenu")
 open(p, "w").write(s[:i] + entry + s[i:])
 PY
   fi
+  local ldir=$KSRC/drivers/leds
+  cp "$KDIR"/drivers/leds-aw2016.c "$ldir/"
+  if ! grep -q LEDS_TOSS_AW2016 "$ldir/Makefile"; then
+    echo 'obj-$(CONFIG_LEDS_TOSS_AW2016) += leds-aw2016.o' >>"$ldir/Makefile"
+    python3 -I - "$ldir/Kconfig" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+entry = '''config LEDS_TOSS_AW2016
+	tristate "Awinic AW2016 LED driver for the Toss Front"
+	depends on LEDS_CLASS && I2C && OF
+	help
+	  Power indicator and camera LED of the Toss Front 1.5 (SUNMI p681x).
+
+'''
+i = s.index('comment "LED Triggers"')
+open(p, "w").write(s[:i] + entry + s[i:])
+PY
+  fi
 }
 
 tf_add_dts() {

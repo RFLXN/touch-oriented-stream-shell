@@ -41,5 +41,10 @@ qt6-qtwayland
 qt6-qtwebsockets
 qt6-qtvirtualkeyboard
 
+# 카메라: libcamera(rkisp1 파이프라인, 자동 노출·화이트밸런스 IPA)와 시험 도구 `cam`
+libcamera
+libcamera-ipa
+libcamera-tools
+
 evtest
 grim

@@ -12,6 +12,12 @@
 //                기본 테마가 잠깐 비쳤다가 바뀌는 일이 없게 한다(데몬이 3초 안에 답하지 않으면 기본 테마로 연다).
 //                화면을 만질 때마다(맨 위의 `PointHandler`, 다른 부품의 입력을 가로채지 않는다) 데몬에 알려 자동 절전을 미룬다(`DaemonLink.active`).
 //                등록한 카드를 인식해 PC 명령을 보내면 화면 가운데에 카드 이름을 잠깐 띄운다(`shell/CardNotice`).
+//                화면 모드(`modes`): 덱(`deck`, 위젯 타일과 페이지 인디케이터)과 어시스턴트(`assistant`, 그 자리에 Live2D 모델, `shell/AssistantStage`).
+//                상단바의 모드 버튼으로 목록(`shell/ModeMenu`)을 열어 고르며, 고른 모드는 덱에 저장되어(`device.mode`) 절전 뒤 UI가 다시 떠도 유지된다.
+//                저장된 값이 목록에 없으면 덱 모드로 연다. 배치 편집은 덱 모드에서만 하므로, 설정에서 편집을 고르면 덱 모드로 돌아간다.
+//                모드 목록, 설정 패널, 인터페이스 정보 시트는 한 번에 하나만 열린다.
+//                어시스턴트 모델은 덱의 모델 폴더 목록(`shell/ModelFolders`) 중 설정에서 고른 것(`device.assistant_model`)이며,
+//                없거나 사라졌으면 이름순 첫 모델을 쓴다. 목록과 고른 모델은 설정 패널과 어시스턴트 화면이 함께 쓴다.
 //   shell/     화면 뼈대: 데몬 연결(`DaemonLink`), 상단바, 페이지/그리드(`Pager`), 랙, 위젯 슬롯(`WidgetSlot`), 설정 패널 등
 //   kit/       UI 컴포넌트: 디자인 토큰(`Theme` — 용어 및 스타일 규칙 포함), 버튼, 노브, 디스플레이, 인디케이터, 위젯 프레임 등
 //   widgets/   앱별 위젯 컴포넌트. 새 앱을 추가할 때 주로 작업하는 영역
@@ -30,6 +36,21 @@ Window {
     DaemonLink { id: daemon }
 
     property var lastLook: null
+
+    readonly property var modes: [
+        { id: "deck", name: "DECK", glyph: "deck", note: "Widgets on pages" },
+        { id: "assistant", name: "ASSISTANT", glyph: "assistant", note: "Live2D character" }
+    ]
+    readonly property string mode: modes.some((m) => m.id === daemon.device.mode) ? daemon.device.mode : "deck"
+    readonly property var modeInfo: modes.find((m) => m.id === mode)
+    property bool modeOpen: false
+    readonly property string assistantModel: live2dModels.pick(daemon.device.assistant_model || "")
+    ModelFolders { id: live2dModels }
+    function pickMode(id) {
+        modeOpen = false
+        if (id !== mode)
+            daemon.setMode(id)
+    }
 
     property bool editing: false
     function stopEditing() {
@@ -91,6 +112,7 @@ Window {
             if (daemon.connected)
                 return
             settings.open = false
+            win.modeOpen = false
             confirm.close()
             win.stopEditing()
         }
@@ -115,14 +137,29 @@ Window {
             sys: daemon.sys
             connected: daemon.connected
             settingsOpen: settings.open
-            onSettings: if (daemon.connected || settings.open) settings.open = !settings.open
+            onSettings: if (daemon.connected || settings.open) {
+                win.modeOpen = false
+                info.which = ""
+                settings.open = !settings.open
+            }
             selected: info.which
-            onLinkTapped: (name) => info.which = (info.which === name ? "" : name)
+            onLinkTapped: (name) => {
+                win.modeOpen = false
+                info.which = (info.which === name ? "" : name)
+            }
+            modeGlyph: win.modeInfo.glyph
+            modeOpen: win.modeOpen
+            onModeMenu: if (daemon.connected || win.modeOpen) {
+                settings.open = false
+                info.which = ""
+                win.modeOpen = !win.modeOpen
+            }
         }
 
         Pager {
             id: pager
             anchors { top: bar.bottom; left: parent.left; right: parent.right; bottom: dots.top }
+            visible: win.mode === "deck"
             link: daemon
             editing: win.editing
             onButtonAddAsked: (rack, x, y) => adder.show("button", { rack: rack, x: x, y: y })
@@ -142,9 +179,19 @@ Window {
 
         PageDots {
             id: dots
+            visible: win.mode === "deck"
             anchors { bottom: parent.bottom; bottomMargin: Theme.gridMargin - 14; horizontalCenter: parent.horizontalCenter }
             count: pager.count
             current: pager.currentIndex
+        }
+
+        AssistantStage {
+            anchors { top: bar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+            active: win.mode === "assistant"
+            folder: win.assistantModel ? live2dModels.folder(win.assistantModel) : ""
+            faceTracking: daemon.device.face_tracking !== false
+            cameraLed: daemon.device.camera_led ?? 50
+            searched: live2dModels.ready
         }
 
         LinkLost {
@@ -156,9 +203,13 @@ Window {
             id: settings
             anchors { top: bar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
             link: daemon
+            models: live2dModels.names
+            assistantModel: win.assistantModel
             keyboardCover: keyboard.active ? keyboard.cover : 0
             onEditLayout: {
                 settings.open = false
+                if (win.mode !== "deck")
+                    daemon.setMode("deck")
                 win.editing = true
             }
             onConfirmAsked: (title, text, yes, then, color) => confirm.ask(title, text, yes, then, color)
@@ -217,6 +268,15 @@ Window {
             connected: daemon.connected
             daemonVersion: daemon.daemonVersion
             daemonUrl: daemon.url
+        }
+
+        ModeMenu {
+            anchors { top: bar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+            modes: win.modes
+            current: win.mode
+            open: win.modeOpen
+            onPicked: (id) => win.pickMode(id)
+            onDismissed: win.modeOpen = false
         }
 
         CardNotice {

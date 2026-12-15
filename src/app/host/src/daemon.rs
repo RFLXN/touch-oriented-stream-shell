@@ -88,6 +88,7 @@ pub fn run(store: &Store, with_console: bool, may_wake: bool) -> ! {
     eprintln!("toss-connector {} — 페어링된 덱에 접속 대기 중", env!("CARGO_PKG_VERSION"));
     if with_console {
         console::spawn(store.dir().to_path_buf(), store.managed_path());
+        crate::assistant::spawn(store.dir().to_path_buf());
     }
     if store.decks().is_empty() {
         eprintln!("페어링된 덱이 없습니다. 덱 설정에서 페어링 모드를 켠 뒤 웹 콘솔(`toss-connector console`)이나 `toss-connector pair`로 페어링하세요.");

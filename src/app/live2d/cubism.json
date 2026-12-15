@@ -1,0 +1,12 @@
+{
+ "sdk": "CubismSdkForNative-5-r.5",
+ "core": {
+  "Core/include/Live2DCubismCore.h": "6f1802780d1eb36ff39705e0764f9eeed9b41c313a13ac155270c6f4ad51d53f",
+  "Core/lib/experimental/linux/arm64/libLive2DCubismCore.a": "24592d4b04a7dd1f1be0d851338773582c4a349a1aa07f656b943d49b9f5270b"
+ },
+ "framework": {
+  "tag": "5-r.5",
+  "rev": "145155d2c5bdd8d23475cef9cc3ab46d3220190c",
+  "hash": "sha256-NCBR+svXRbW8lJ2VqzNNFbS0/XvwW9LDQWU3LTi8pw4="
+ }
+}

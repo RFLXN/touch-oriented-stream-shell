@@ -9,6 +9,7 @@
 //   device  개별 호스트 상세 정보 및 페어링 삭제(`DevicePage`)
 //   vault   덱 금고의 서비스 하나: 키 상태, 허용한 PC와 해제, 키 삭제(`VaultPage`)   <- `main`의 INTEGRATIONS
 //   cards   등록한 카드(마그네틱·NFC) 목록과 삭제(`CardsPage`)   <- `main`의 CARDS
+//   models  어시스턴트 모드의 Live2D 모델 고르기(`ModelsPage`)   <- `main`의 ASSISTANT. 목록은 `Main`이 넘겨 준다(`models`, `assistantModel`)
 //   cardAdd 카드 등록(`CardAddPage`). 이 화면에 머무는 동안에만 데몬이 등록 대기 상태다(진입 시 `cardLearn(true)`, 이탈 시 `false`)
 //   pair    새 호스트 페어링(`PairPage`). 이 화면에 머무는 동안에만 페어링 모드가 켜진다
 //           (진입 시 시작하고 이탈 시 중지하며, 페어링 완료 또는 타임아웃으로 모드가 종료되면 `devices`로 복귀한다).
@@ -21,6 +22,8 @@ DropPanel {
     id: root
     property var link: null
     property string page: "main"
+    property var models: []
+    property string assistantModel: ""
     signal editLayout()
     signal confirmAsked(string title, string text, string yes, var then, string color)
 
@@ -79,6 +82,7 @@ DropPanel {
          : page === "devices" ? "DEVICES"
          : page === "pair" ? "PAIR NEW DEVICE"
          : page === "cards" ? "CARDS"
+         : page === "models" ? "ASSISTANT MODEL"
          : page === "cardAdd" ? "ADD CARD"
          : page === "device" && devicePage.host ? devicePage.host.name
          : page === "vault" && vaultPage.service ? vaultPage.service.title.toUpperCase()
@@ -99,6 +103,7 @@ DropPanel {
             id: settingsMain
             width: mainScroll.width
             link: root.link
+            assistantModel: root.assistantModel
             onOpened: (page) => root.show(page)
             onEditLayout: root.editLayout()
             onConfirmAsked: (title, text, yes, then, color) => root.confirmAsked(title, text, yes, then, color)
@@ -133,6 +138,13 @@ DropPanel {
                                                 root.link.hostForget(id)
                                                 root.show("devices")
                                             }, "")
+    }
+    ModelsPage {
+        visible: root.page === "models"
+        anchors.fill: parent
+        models: root.models
+        current: root.assistantModel
+        onPicked: (name) => root.link.setAssistantModel(name)
     }
     CardsPage {
         visible: root.page === "cards"

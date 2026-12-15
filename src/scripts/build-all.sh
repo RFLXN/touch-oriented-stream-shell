@@ -14,10 +14,11 @@
 # `dist/images`는 Nix 스토어를 가리키는 심볼릭 링크다. git이 추적하는 작업 트리의 파일(커밋하지 않은 수정 포함)이 같으면 같은 결과가 나온다.
 # 변경된 파생물만 재빌드되므로 수정 후 언제든 다시 실행할 수 있다.
 #
-# 해시로 지정된 입력(순정 추출 펌웨어, 고정 Alpine 패키지)이 Nix 스토어에 없어 빌드가 실패하면,
-# 아래 두 스크립트를 자동으로 실행한 뒤 1회 재시도한다(초기 빌드 시나 `nix-collect-garbage` 후).
+# 해시로 지정된 입력(순정 추출 펌웨어, 고정 Alpine 패키지, Cubism Core)이 Nix 스토어에 없어 빌드가 실패하면,
+# 아래 세 스크립트를 자동으로 실행한 뒤 1회 재시도한다(초기 빌드 시나 `nix-collect-garbage` 후).
 #   src/scripts/stock-to-store.sh        순정 펌웨어 추출물을 Nix 스토어에 등록
 #   src/scripts/alpine-lock.sh restore   아카이브(`local/archive/alpine`)의 패키지를 Nix 스토어에 등록
+#   src/scripts/cubism-to-store.sh       저장소 루트나 `local/`의 Cubism SDK에서 Core를 Nix 스토어에 등록(SDK가 없으면 건너뜀)
 # 아카이브가 비어 있거나 누락된 패키지가 있어도 중단하지 않고, 재시도 시 Nix가 미러에서 내려받도록 넘긴다
 # (미러에서도 사라졌으면 그때 최종 실패한다). 다른 원인으로 빌드가 실패한 경우에도 이 복구 시도를 한 번 거친 뒤 실패한다.
 set -euo pipefail
@@ -30,6 +31,7 @@ if ! build; then
   echo "[info] 빌드 실패. 외부 입력을 Nix 스토어에 등록한 뒤 재시도합니다."
   "$here/stock-to-store.sh"
   "$here/alpine-lock.sh" restore || echo "[info] local/archive/alpine에 없는 패키지가 있습니다. 미러에서 내려받습니다."
+  "$here/cubism-to-store.sh" || echo "[info] Cubism SDK를 찾지 못했습니다. Live2D 모듈이 필요하면 SDK를 받아 cubism-to-store.sh를 실행하세요."
   build
 fi
 "$here/make-boot.sh"

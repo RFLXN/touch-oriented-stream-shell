@@ -44,6 +44,12 @@
 //!   POST   /api/spotify/link               Spotify 로그인 시작 → `{"url": "<브라우저로 열 Spotify 승인 주소>"}` (진행 상태는 state.spotify)
 //!   POST   /api/spotify/clear              Spotify 로그인 결과 지우기
 //!   (금고 요청은 덱이 화면에서 허용 여부를 묻는 동안 최대 1분쯤 응답이 늦어질 수 있다. 연결된 덱의 금고 상태는 state.vault)
+//!   GET    /api/assistant[?since=<버전>]    어시스턴트 대화창 상태(`assistant.rs`): 접속 설정, 연결 여부, 최근 대화, 만들고 있는 답.
+//!                                          `since`가 지금 버전과 같으면 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링)
+//!   POST   /api/assistant/say              `{"text": "..."}` 어시스턴트에게 말하기(답은 위 상태로 돌아온다)
+//!   POST   /api/assistant/reset            대화를 처음부터 다시 시작(서버의 기록과 LLM 세션도 지운다. 기억은 남는다)
+//!   POST   /api/assistant/forget           서버가 기억한 사실을 모두 지운다(대화 맥락은 남는다)
+//!   POST   /api/assistant/config           `{"server": "ws://<서버>:7881", "token": "..."}` 어시스턴트 서버 접속 설정(토큰이 비어 있으면 기존 토큰 유지)
 //!
 //! 설정은 console.json에 저장한다: `{"port": 7880, "origins": ["https://..."]}`.
 
@@ -70,6 +76,8 @@ pub const CONSOLE_PORT: u16 = 7880;
 /// HTTP 요청 헤더/본문 최대 크기
 const HEAD_MAX: usize = 16 * 1024;
 const BODY_MAX: usize = 64 * 1024;
+/// 대화창 상태 요청(`GET /api/assistant?since=`)이 변화를 기다리는 최대 시간(쓰기 제한 시간 10초보다 짧게)
+const ASSISTANT_WAIT: Duration = Duration::from_secs(8);
 
 const INDEX_HTML: &str = include_str!("../console/index.html");
 const APP_JS: &str = include_str!("../console/app.js");
@@ -431,6 +439,24 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
     let done = || Ok(json!({ "ok": true }));
     match (req.method.as_str(), parts.as_slice()) {
         ("GET", ["state"]) => Ok(state(&store, &cmds, ctx, cfg)),
+
+        ("GET", ["assistant"]) => {
+            let a = crate::assistant::get().ok_or((409, "어시스턴트 대화창이 시작되지 않았습니다".to_string()))?;
+            let since = req.query.split('&').find_map(|kv| kv.strip_prefix("since=")).and_then(|v| v.parse().ok());
+            Ok(a.snapshot(since, ASSISTANT_WAIT))
+        }
+        ("POST", ["assistant", action]) => {
+            let a = crate::assistant::get().ok_or((409, "어시스턴트 대화창이 시작되지 않았습니다".to_string()))?;
+            let b = body()?;
+            match *action {
+                "say" => a.say(b["text"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
+                "reset" => a.reset().map_err(|e| (409, e))?,
+                "forget" => a.forget().map_err(|e| (409, e))?,
+                "config" => a.configure(b["server"].as_str().unwrap_or_default(), b["token"].as_str().filter(|t| !t.trim().is_empty())).map_err(bad)?,
+                _ => return Err((404, "존재하지 않는 경로입니다".into())),
+            }
+            done()
+        }
 
         ("POST", ["decks", key, "perms"]) => {
             let b = body()?;

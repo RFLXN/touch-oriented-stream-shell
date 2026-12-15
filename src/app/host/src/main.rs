@@ -23,9 +23,11 @@
 //!   store     설정 디렉터리 관리(키 쌍, 페어링 목록).  jsonfile  안전한 JSON 읽기/쓰기
 //!   trust     덱별 권한 테이블 및 검증.  managed  시스템(NixOS) 관리 설정
 //!   commands  사용자 명령 등록/실행/감시.  media, art  미디어 제어 및 앨범 아트.  meter  리소스 측정.  audio  음량 믹서(PulseAudio)
+//!   assistant 어시스턴트 대화창(어시스턴트 서버 접속, 웹 콘솔의 대화 API)
 //!   vault     덱 금고 요청 중계.  discord  Discord 앱 연결(로컬 RPC).  spotify  Spotify 로그인(승인 코드를 덱에 전달).  web  웹페이지 열기
 
 mod art;
+mod assistant;
 mod audio;
 mod cli;
 mod commands;

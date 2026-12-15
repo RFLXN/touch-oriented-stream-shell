@@ -61,6 +61,10 @@
 //   setLook(look)                        화면 테마 저장. `look`은 `{dark: true}`처럼 바꿀 항목만 담는다(`dark` / `glass`). 결과는 `device.look`으로 돌아온다
 //   sleep() / powerOff()                 덱 절전 진입 / 전원 종료
 //   setAutoSleep(on)                     연결된 PC가 없을 때의 자동 절전 켜기/끄기(결과는 `device.auto_sleep`)
+//   setMode(mode)                        화면 모드 저장(`"deck"`, `"assistant"`). 결과는 `device.mode`로 돌아온다
+//   setAssistantModel(name)              어시스턴트 모드의 Live2D 모델(폴더 이름) 저장. 결과는 `device.assistant_model`로 돌아온다
+//   setFaceTracking(on)                  어시스턴트 모드의 얼굴 추적(앞면 카메라) 켜기/끄기. 결과는 `device.face_tracking`으로 돌아온다
+//   setCameraLed(level, keep)            카메라 옆 LED 밝기(0~100%, 0이면 켜지 않음). `keep`이면 덱에 저장한다. 결과는 `device.camera_led`로 돌아온다
 //   cardLearn(on) / cardSave(card) / cardForget(id)
 //                                        카드 등록 대기 시작·중지 / 카드 저장(`{id,name,hint,host,command}`) / 삭제. 상태는 `cards`(데몬의 `cards/`)
 //   active()                             화면을 만지고 있음을 알린다(자동 절전까지의 시간을 다시 세게 한다. 10초에 한 번만 보낸다)
@@ -95,7 +99,7 @@ Item {
     property var catalog: []
     property var results: ({})
     property var wifi: ({ available: false, phase: "idle", networks: [] })
-    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null, auto_sleep: true })
+    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null, auto_sleep: true, mode: "", assistant_model: "", face_tracking: true, camera_led: 50 })
     property var hosts: []
     property var values: ({})
     property var meters: ({})
@@ -129,6 +133,10 @@ Item {
     function powerOff() { send({ type: "power_off" }) }
     function sleep() { send({ type: "sleep" }) }
     function setAutoSleep(on) { send({ type: "auto_sleep", on: !!on }) }
+    function setMode(mode) { send({ type: "mode", mode: mode }) }
+    function setAssistantModel(name) { send({ type: "assistant_model", name: name }) }
+    function setFaceTracking(on) { send({ type: "face_tracking", on: !!on }) }
+    function setCameraLed(level, keep) { send({ type: "camera_led", level: Math.max(0, Math.min(100, Math.round(level))), keep: !!keep }) }
     function cardLearn(on) { send({ type: "card_learn", on: !!on }) }
     function cardSave(card) { send(Object.assign({ type: "card_save" }, card)) }
     function cardForget(id) { send({ type: "card_forget", id: id }) }

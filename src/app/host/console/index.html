@@ -32,6 +32,27 @@
       </div>
     </section>
 
+    <section id="assistant-section" class="panel" hidden>
+      <h2>어시스턴트 <button id="a-settings" class="key small">서버 설정</button> <button id="a-reset" class="key small">대화 초기화</button> <button id="a-forget" class="key small">기억 지우기</button></h2>
+      <div class="box">
+        <div class="row">
+          <span class="lamp" id="a-lamp"></span>
+          <div class="text"><div class="note" id="a-status">확인 중...</div></div>
+        </div>
+        <form id="a-config" class="sub" hidden>
+          <p class="note">대화는 어시스턴트 서버(홈서버의 toss-assistant)가 맡고, 이 PC는 대화창을 보여 줍니다. 토큰은 서버의 토큰 파일과 같은 값입니다.</p>
+          <label class="field"><span>서버 주소</span><input id="a-server" type="text" spellcheck="false" placeholder="ws://<서버>:7881"></label>
+          <label class="field"><span>토큰 <i>(비워 두면 저장된 토큰 유지)</i></span><input id="a-token" type="password" spellcheck="false" autocomplete="off"></label>
+          <div class="actions"><button class="key accent">저장</button></div>
+        </form>
+        <div id="a-log" class="chat-log"></div>
+        <form id="a-form" class="chat-input">
+          <textarea id="a-text" rows="2" placeholder="어시스턴트에게 말하기 (Enter로 보내기, Shift+Enter로 줄바꿈)"></textarea>
+          <button id="a-send" class="key accent">보내기</button>
+        </form>
+      </div>
+    </section>
+
     <section id="decks-section" class="panel" hidden>
       <h2>덱</h2>
       <div id="decks"></div>

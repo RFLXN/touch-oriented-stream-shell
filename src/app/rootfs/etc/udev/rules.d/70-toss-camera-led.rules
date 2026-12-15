@@ -1,0 +1,4 @@
+# 카메라 옆 LED(커널 드라이버 `src/os/kernel/drivers/leds-aw2016.c`의 `green:camera`)를 UI 계정(`kiosk`, `video` 그룹)이 켜고 끌 수 있게 연다.
+# UI의 얼굴 추적이 카메라를 켜는 동안 이 LED를 켠다(`src/app/live2d/face_camera.cpp`). sysfs 속성 파일은 GROUP/MODE가 적용되지 않아 직접 바꾼다.
+# 전원 표시등(`green:power`, `red:power`)은 열지 않는다.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="green:camera", RUN+="/bin/chgrp video /sys%p/brightness", RUN+="/bin/chmod 0664 /sys%p/brightness"

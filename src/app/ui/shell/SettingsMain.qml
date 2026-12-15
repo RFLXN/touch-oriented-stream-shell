@@ -11,6 +11,10 @@
 //                            현재 활성화 여부는 데몬이 보고한 `device.ssh`를 그대로 표시한다. SSH 제어를 지원하지 않는 기기(`device.can_ssh`)에서는 숨겨진다.
 //   LAYOUT / Edit layout     편집 모드 진입 요청(`editLayout`, 실제 편집은 `Main`과 `Pager`가 처리)
 //   LAYOUT / Reset layout    기본 배치로 초기화. 확인 다이얼로그를 거친다(`confirmAsked`, 다이얼로그는 `Main`의 `ConfirmDialog`)
+//   ASSISTANT / Model        어시스턴트 모드에 띄울 Live2D 모델 화면으로 이동(`opened("models")`). 지금 쓰는 모델 이름(`assistantModel`)을 보여 준다
+//   ASSISTANT / Follow faces 얼굴 추적 토글: 어시스턴트 모드에서 앞면 카메라로 사람 얼굴을 찾아 모델이 바라보게 한다(`device.face_tracking`, 덱에 저장)
+//   ASSISTANT / Camera light 카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기 슬라이더(`device.camera_led`, 0~100%, 0이면 끔).
+//                            끄는 동안 바로 반영하고 손을 뗀 값을 덱에 저장한다. 얼굴 추적이 켜져 있을 때만 보인다.
 //   DEVICES / Paired devices 페어링된 호스트(PC) 목록 화면으로 이동(`opened("devices")`)
 //   INTEGRATIONS / <서비스>  덱 금고에 보관하는 외부 연동 키(현재는 Discord)의 상태. 서비스 상세 화면으로 이동(`opened("vault:<서비스 id>")`)
 //   CARDS / Cards and tags   등록한 마그네틱 카드와 NFC 태그 화면으로 이동(`opened("cards")`). 카드를 인식하면 연결한 PC 명령을 실행한다
@@ -25,6 +29,7 @@ import "../kit"
 Column {
     id: root
     property var link: null
+    property string assistantModel: ""
     signal opened(string page)
     signal editLayout()
     signal confirmAsked(string title, string text, string yes, var then, string color)
@@ -128,6 +133,42 @@ Column {
             note: "Back to the layout this deck started with"
             onTapped: root.confirmAsked("RESET LAYOUT", "Every widget, rack and page you added or moved will be removed. This cannot be undone.", "RESET",
                                         () => root.link.layoutReset(), "")
+        }
+    }
+    SettingsSection {
+        width: parent.width
+        label: "ASSISTANT"
+        SettingsRow {
+            title: "Model"
+            note: root.assistantModel || "No Live2D model on this deck"
+            chevron: true
+            onTapped: root.opened("models")
+        }
+        SettingsRow {
+            id: faceRow
+            title: "Follow faces"
+            note: "Use the front camera in assistant mode"
+            onTapped: root.link.setFaceTracking(root.device.face_tracking === false)
+            Toggle {
+                on: root.device.face_tracking !== false
+                interactive: false
+                down: faceRow.pressed
+            }
+        }
+        SettingsRow {
+            id: ledRow
+            readonly property real level: (root.device.camera_led ?? 50) / 100
+            readonly property int shown: Math.round((ledSlider.dragging ? ledSlider.dragValue : level) * 100)
+            visible: root.device.face_tracking !== false
+            title: "Camera light"
+            note: shown === 0 ? "Off · the light stays dark while the camera runs" : shown + "% · lit while the camera runs"
+            Slider {
+                id: ledSlider
+                width: 340
+                value: ledRow.level
+                onMoved: (v) => root.link.setCameraLed(v * 100, false)
+                onReleased: (v) => root.link.setCameraLed(v * 100, true)
+            }
         }
     }
     SettingsSection {

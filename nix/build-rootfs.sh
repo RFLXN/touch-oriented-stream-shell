@@ -10,6 +10,7 @@
 #   firmware tools kernel   선행 빌드 결과물
 #   hostname sshLan authorizedKeys ntpEnable timezone zoneinfo kioskEnable kioskCommand tossEnable   `buildImage` 옵션(`flake.nix`)
 #   tossd tossFiles   스트림덱 앱 바이너리 및 파일(`tossEnable`이 true일 때만 전달)
+#   live2d            Live2D QML 모듈(`toss.live2d`가 true일 때만 전달). `/usr/lib/qt6/qml/Live2D`에 넣는다
 #   out            출력 디렉터리
 #
 # 저장소 파일(`src/os/rootfs`, `tossEnable` 시 `src/app/rootfs` 및 `src/app/ui`)은 모두 동일한 규칙으로 덮어쓴다:
@@ -174,6 +175,10 @@ if [ "$tossEnable" = true ]; then
   enable default toss-helper tossd
 fi
 echo "[rootfs] 스트림덱 앱(TOSS) $tossEnable"
+if [ -n "$live2d" ]; then
+  overlay "$live2d/Live2D" "$r/usr/lib/qt6/qml/Live2D"
+fi
+echo "[rootfs] Live2D 모듈 $([ -n "$live2d" ] && echo true || echo false)"
 enable shutdown killprocs mount-ro savecache
 
 find "$r" -type f -perm /6000 | while read -r f; do

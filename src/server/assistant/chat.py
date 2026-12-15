@@ -1,0 +1,572 @@
+# 어시스턴트 대화: 대화창(커넥터 웹 콘솔)에서 받은 말을 LLM 프로바이더(`llm/`)에 넘기고, 답을 접속한 모든 대화창에 흘려보낸다.
+# 프로토콜은 `toss_assistant.py` 머리 주석에 있다.
+#
+# 대화는 하나다(이 서버를 쓰는 사람은 한 명이라고 본다). 여러 대화창이 붙어 있으면 모두 같은 대화를 본다.
+# 답은 한 번에 하나씩 만든다. 답을 만드는 동안 들어온 말은 차례를 기다린다.
+# 답을 만드는 동안 글자 조각(`reply`)을 그대로 보내고, 문장이 끝날 때마다 읽을 수 있게 다듬은 문장(`sentence`)을 따로 보낸다(TTS가 문장 단위로 읽는다).
+# 대화 기록(최근 `HISTORY_LIMIT`개)은 `state_dir/chat.json`에 남겨, 서버를 다시 띄워도 대화창에 이전 대화를 보여 준다.
+#
+# 표정과 동작: 시스템 프롬프트 끝에 `EMOTION_GUIDE`를 붙여, LLM이 답의 시작과 감정이 바뀌는 문장 앞에 `[happy]`, `[nod]` 같은 태그를 쓰게 한다.
+# 태그는 글과 문장에서 지우고(`Tags`) 감정 이벤트(`emotion`)로 대화창과 덱 화면(`role` "stage")에 보낸다. 이벤트의 `index`는 그 태그 뒤에
+# 처음 끝나는 문장의 번호다(음성을 붙이면 그 문장을 읽기 시작할 때 표정을 바꿀 수 있다). 목록에 없는 대괄호 내용은 글로 남긴다.
+#
+# 대화의 연속성
+#   맥락  LLM 프로바이더가 프로세스 하나와 대화 세션 하나를 계속 유지한다(서버를 다시 띄워도 세션을 잇고, 길어지면 프로바이더가 앞부분을 요약해 줄인다).
+#         대화 초기화만 맥락을 지운다. 프로바이더를 바꾸면 새 프로바이더의 새 대화에 최근 대화 기록을 넣어(`prompt(fresh)`) 이어지게 한다.
+#   기억  `MEMORY_GUIDE`로 LLM이 오래 기억할 사실을 `[memo: ...]`로 남기게 하고, 이를 글에서 지워 `state_dir/memory.json`에 모은다(최근 `MEMORY_LIMIT`개).
+#         메모를 쓴 대화에는 이미 들어 있으므로 따로 알리지 않고, 새 대화나 프로세스를 다시 띄울 때 시스템 프롬프트(`prompt()`)로 들어간다.
+#         기억은 대화창의 `forget` 요청으로만 지운다.
+#   알림  추가 프롬프트를 바꾸거나 기억을 지우면 프로세스를 다시 띄우지 않고, 그 프로바이더에 다음 말을 보낼 때 알림(`notes_for`)을 앞에 붙인다.
+#         어느 변경까지 알렸는지는 프로바이더마다 `state_dir/llm.json`에 기록한다.
+#   답의 글(태그와 메모를 지운 것)은 덱 화면에도 보내 자막처럼 보여 준다(`reply`).
+#
+# 웹 검색: 프로바이더는 웹 검색과 웹 페이지 읽기만 쓸 수 있다(`WEB_GUIDE`). Claude Code는 검색한 답 끝에 `Sources:` 목록을 붙이는데,
+# `Aside`가 그 줄부터는 대화창에만 보내고 덱 자막과 TTS 문장에서는 뺀다.
+#
+# 추가 프롬프트: 기본 설정(`persona`, 서버 설정) 뒤에 붙는 사용자 프롬프트(캐릭터 설정, 말투, 호칭 등). 대화창이 `custom_prompt` 요청으로 바꾸며
+# 이 서버의 `state_dir/custom-prompt.txt`에 저장되어 모든 대화창과 모든 대화에 똑같이 적용된다(대화창마다 따로 두지 않는다).
+# 바꾸면 다음 말부터 알림으로 반영한다. 비우면 지운다. 최대 `CUSTOM_LIMIT`자.
+#
+# LLM 설정: 쓸 프로바이더, 모델, 생각 깊이는 대화창이 `llm_config` 요청으로 바꾸며 `state_dir/llm.json`에 저장되어 모든 대화창에 똑같이 적용된다.
+# 서버 설정(`--llm-config`)은 쓸 수 있는 프로바이더와 처음 값만 정한다.
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import logging
+import os
+import re
+import time
+
+import websockets
+
+import llm
+from llm import Provider, ProviderError
+
+log = logging.getLogger("toss-assistant")
+
+EMOTIONS = ("neutral", "happy", "sad", "angry", "surprised", "love", "excited", "gloomy", "shy", "thinking")
+GESTURES = ("nod", "shake", "tilt", "bounce")
+EMOTION_GUIDE = (
+    "\n\n답의 맨 앞과 감정이 바뀌는 문장 앞에 지금 감정을 나타내는 태그를 하나 붙인다: "
+    + " ".join("[%s]" % e for e in EMOTIONS)
+    + ". 고개 동작이 어울리면 동작 태그도 붙인다: "
+    + " ".join("[%s]" % g for g in GESTURES)
+    + ". 태그는 화면에 보이지 않고 읽히지도 않으므로 문장 속에서 태그를 언급하지 않는다."
+)
+MEMORY_GUIDE = (
+    "\n\n사용자에 대해 오래 기억해 둘 만한 사실(이름, 취향, 습관, 일정, 부탁, 중요한 사건)을 새로 알게 되면 답 안에 [memo: 짧은 한 문장]을 쓴다. "
+    "아래 '기억하고 있는 사실'에 이미 있는 것은 다시 쓰지 않는다. 메모도 화면에 보이지 않고 읽히지 않는다."
+)
+CUSTOM_LIMIT = 8000
+RECENT_LIMIT = 20
+RECENT_CHARS = 300
+MEMORY_LIMIT = 100
+MEMO_LIMIT = 300
+WEB_GUIDE = (
+    "\n\n최신 소식, 날씨, 일정, 확인이 필요한 사실처럼 알고 있는 것만으로 답하기 어려우면 웹 검색을 써도 된다. "
+    "찾은 내용은 말하듯 짧게 전하고, 링크나 출처를 읽어 주듯 늘어놓지 않는다."
+)
+ASIDE_MARKERS = ("sources:", "출처:")
+TAG = re.compile(r"\[\s*([a-zA-Z]+)\s*\]|\[\s*memo\s*:\s*([^\[\]\n]{1,%d})\]" % MEMO_LIMIT, re.IGNORECASE)
+TAG_PENDING = 24
+HISTORY_LIMIT = 200
+TEXT_LIMIT = 4000
+SENTENCE_END = re.compile(r"[。！？]+[」』）)]*|[.!?…~♪]+[\"'”’」』)\]]*(?=\s)|\n+")
+LONG_SENTENCE = 120
+UNSPEAKABLE = re.compile(r"https?://\S+|[*_`#>|]+|[\U0001F000-\U0001FAFF☀-➿️‍]")
+
+
+def speakable(text: str) -> str:
+    """TTS가 읽을 문장: 링크, 마크다운 기호, 이모지를 지우고 공백을 정리한다."""
+    return " ".join(UNSPEAKABLE.sub(" ", text).split())
+
+
+class Sentences:
+    """글자 조각을 받아 끝난 문장을 내놓는다. 문장 끝은 일본어 구두점(。！？), 마침표·물음표·느낌표 같은 기호 뒤의 공백, 줄바꿈이다.
+    끝 기호 없이 너무 길어지면(`LONG_SENTENCE`자) 마지막 쉼표나 공백에서 자른다."""
+
+    def __init__(self):
+        self.buf = ""
+
+    def feed(self, piece: str) -> list[str]:
+        self.buf += piece
+        out = []
+        while True:
+            m = SENTENCE_END.search(self.buf)
+            if m:
+                cut = m.end()
+            elif len(self.buf) > LONG_SENTENCE:
+                cut = max(self.buf.rfind(",", 0, LONG_SENTENCE), self.buf.rfind(" ", 0, LONG_SENTENCE)) + 1 or LONG_SENTENCE
+            else:
+                break
+            out.append(self.buf[:cut])
+            self.buf = self.buf[cut:]
+        return [s for s in (speakable(x) for x in out) if s]
+
+    def flush(self) -> list[str]:
+        rest, self.buf = speakable(self.buf), ""
+        return [rest] if rest else []
+
+
+class Tags:
+    """글자 조각에서 감정·동작 태그를 걸러 낸다. 조각 경계에 걸친 태그를 위해 닫히지 않은 `[` 뒤는 잠시(`TAG_PENDING`자) 들고 있는다.
+    태그를 지운 자리는 공백 하나로 남긴다(앞뒤에 이미 공백이 있거나 글의 맨 앞이면 남기지 않는다). 문장 나누기가 공백을 보고 문장 끝을 찾기 때문이다."""
+
+    def __init__(self):
+        self.buf = ""
+        self.last = ""
+        self.gap = False
+
+    def feed(self, piece: str) -> tuple[str, list[str], list[str]]:
+        """조각을 받아 (태그와 메모를 뺀 글, 찾은 감정·동작 태그, 찾은 메모)를 돌려준다. 메모는 닫힐 때까지 더 오래(`MEMO_LIMIT`자) 들고 있는다."""
+        self.buf += piece
+        tags, memos, last, parts = [], [], 0, []
+        for m in TAG.finditer(self.buf):
+            word = (m.group(1) or "").lower()
+            if m.group(2) is None and word not in EMOTIONS and word not in GESTURES:
+                continue
+            parts.append(self.buf[last:m.start()])
+            parts.append(None)
+            if m.group(2) is not None:
+                memos.append(" ".join(m.group(2).split()))
+            else:
+                tags.append(word)
+            last = m.end()
+        rest = self.buf[last:]
+        open_at = rest.rfind("[")
+        pending = rest[open_at:].lower() if open_at >= 0 else ""
+        compact = pending.replace(" ", "")
+        limit = MEMO_LIMIT + 12 if compact.startswith("[memo") or "[memo".startswith(compact) else TAG_PENDING
+        if open_at >= 0 and "]" not in pending and len(pending) <= limit:
+            parts.append(rest[:open_at])
+            self.buf = rest[open_at:]
+        else:
+            parts.append(rest)
+            self.buf = ""
+        out = []
+        for part in parts:
+            if part is None:
+                self.gap = True
+                continue
+            if not part:
+                continue
+            if self.gap:
+                part = part.lstrip()
+                if not part:
+                    continue
+                if self.last and not self.last.isspace():
+                    out.append(" ")
+                self.gap = False
+            out.append(part)
+            self.last = part[-1]
+        return "".join(out), tags, memos
+
+    def flush(self) -> str:
+        rest, self.buf = self.buf, ""
+        return rest
+
+
+class Aside:
+    """답에서 `Sources:`(또는 `출처:`)로 시작하는 줄부터 끝까지를 떼어 낸다. 줄 머리가 표지의 앞부분과 같으면 줄이 끝나거나 갈릴 때까지 들고 있는다."""
+
+    def __init__(self):
+        self.line = ""
+        self.aside = False
+
+    def feed(self, piece: str) -> str:
+        """조각을 받아 말로 내보낼 부분을 돌려준다(표지 뒤는 버린다)."""
+        if self.aside:
+            return ""
+        out = []
+        for ch in piece:
+            self.line += ch
+            if ch == "\n":
+                out.append(self.line)
+                self.line = ""
+                continue
+            head = self.line.lstrip().lower()
+            if any(head.startswith(m) for m in ASIDE_MARKERS):
+                self.aside = True
+                self.line = ""
+                break
+            if not any(m.startswith(head) for m in ASIDE_MARKERS):
+                out.append(self.line)
+                self.line = ""
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self.line = ("" if self.aside else self.line), ""
+        return rest
+
+
+class Chat:
+    """대화 하나. 서버 설정(`config`)의 프로바이더들을 만들어 두고, 그중 하나(`active`)로 대화한다.
+
+    config  {"providers": {"<이름>": {프로바이더 설정}}, "default": {"provider", "model", "effort"}}
+    """
+
+    def __init__(self, persona: str, state_dir: str, config: dict):
+        self.persona = persona
+        self.path = os.path.join(state_dir, "chat.json")
+        self.memory_path = os.path.join(state_dir, "memory.json")
+        self.memory: list[dict] = self.load_memory()
+        self.custom_path = os.path.join(state_dir, "custom-prompt.txt")
+        self.custom = self.load_custom()
+        self.llm_path = os.path.join(state_dir, "llm.json")
+        self.clients: set = set()
+        self.stages: set = set()
+        self.turn = asyncio.Lock()
+        self.reply: dict | None = None
+        self.messages: list[dict] = self.load()
+        self.ids = itertools.count(max((m["id"] for m in self.messages), default=0) + 1)
+        configured = config.get("providers") or {}
+        if not configured:
+            raise ValueError("the LLM config names no providers")
+        self.providers: dict[str, Provider] = {name: llm.create(name, opts or {}, state_dir, self.prompt) for name, opts in configured.items()}
+        saved = self.load_llm()
+        default = config.get("default") or {}
+        self.versions = saved.get("versions") or {"custom": 0, "forget": 0}
+        self.applied: dict[str, dict] = saved.get("applied") or {}
+        self.active = ""
+        for source in (saved, default, {"provider": next(iter(self.providers))}):
+            if source.get("provider") in self.providers:
+                self.active = source["provider"]
+                provider = self.providers[self.active]
+                provider.model = source.get("model") or default.get("model") or provider.default_model
+                effort = source.get("effort") or default.get("effort") or "low"
+                provider.effort = effort if effort in provider.efforts else "low"
+                break
+
+    @property
+    def llm(self) -> Provider:
+        return self.providers[self.active]
+
+    def load(self) -> list[dict]:
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            return [m for m in data.get("messages", []) if isinstance(m, dict) and isinstance(m.get("id"), int)][-HISTORY_LIMIT:]
+        except (OSError, ValueError):
+            return []
+
+    def load_llm(self) -> dict:
+        try:
+            with open(self.llm_path) as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_llm(self) -> None:
+        data = {**self.llm.describe(), "versions": self.versions, "applied": self.applied}
+        tmp = self.llm_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.llm_path)
+
+    async def start(self) -> None:
+        """쓰는 프로바이더를 미리 띄워 첫 답이 늦지 않게 한다."""
+        try:
+            fresh = self.llm.fresh()
+            await self.llm.warm()
+            self.mark_applied(self.llm, fresh_only=True, was_fresh=fresh)
+        except ProviderError as e:
+            log.warning("llm: %s", e)
+
+    def prompt(self, fresh: bool) -> str:
+        """시스템 프롬프트: 기본 설정, 추가 프롬프트, 태그 규칙, 기억 규칙, 기억하고 있는 사실.
+        새 대화(`fresh`)면 최근 대화 기록도 붙여, 다른 프로바이더로 바꾼 뒤에도 대화가 이어지게 한다."""
+        facts = "\n".join("- " + m["text"] for m in self.memory) or "- (아직 없음)"
+        custom = "\n\n사용자가 정한 추가 설정(위 기본 설정과 겹치면 이쪽을 따른다):\n" + self.custom if self.custom else ""
+        recent = ""
+        if fresh and self.messages:
+            lines = []
+            for m in self.messages[-RECENT_LIMIT:]:
+                who = "사용자" if m["role"] == "user" else "너"
+                text = m["text"] if len(m["text"]) <= RECENT_CHARS else m["text"][:RECENT_CHARS] + "..."
+                lines.append("%s: %s" % (who, " ".join(text.split())))
+            recent = "\n\n지금까지 나눈 최근 대화(이어서 대화한다):\n" + "\n".join(lines)
+        return self.persona + custom + EMOTION_GUIDE + MEMORY_GUIDE + WEB_GUIDE + "\n\n기억하고 있는 사실:\n" + facts + recent
+
+    def mark_applied(self, provider: Provider, fresh_only: bool = False, was_fresh: bool = False) -> None:
+        """지금의 추가 프롬프트와 기억 상태가 이 프로바이더의 대화에 들어갔다고 기록한다.
+        `fresh_only`면 방금 시스템 프롬프트를 새로 받은 경우(새 대화로 시작했거나(`was_fresh`), 다시 띄울 때마다 받는 프로바이더)에만 기록한다."""
+        if fresh_only and not (was_fresh or provider.prompt_on_start):
+            return
+        self.applied[provider.name] = dict(self.versions)
+        self.save_llm()
+
+    def notes_for(self, provider: Provider) -> str:
+        """이 프로바이더의 대화에 아직 알리지 않은 변경(추가 프롬프트, 기억 지우기)을 사용자 말 앞에 붙일 알림으로 만든다."""
+        if provider.fresh() or (provider.prompt_on_start and not provider.alive()):
+            return ""
+        seen = self.applied.get(provider.name, {})
+        notes = []
+        if seen.get("custom", 0) < self.versions["custom"]:
+            notes.append("사용자가 추가 설정을 다음과 같이 바꿨다. 이전 추가 설정 대신 이것을 따른다:\n" + self.custom
+                         if self.custom else "사용자가 추가 설정을 지웠다. 이전 추가 설정은 더 따르지 않고 기본 설정대로 한다.")
+        if seen.get("forget", 0) < self.versions["forget"]:
+            notes.append("사용자가 기억을 지웠다. 지금까지 기억해 둔 사실은 모두 잊고, 앞으로 새로 알게 되는 것만 다시 기억한다.")
+        if not notes:
+            return ""
+        return "[시스템 알림: 사용자에게 보이지 않는다. 아래 변경을 이후 대화에 반영하고, 알림 자체에는 대답하지 않는다]\n" + \
+            "\n\n".join(notes) + "\n\n[사용자의 말]\n"
+
+    def load_custom(self) -> str:
+        try:
+            with open(self.custom_path) as f:
+                return f.read().strip()[:CUSTOM_LIMIT]
+        except OSError:
+            return ""
+
+    async def set_custom(self, text: str) -> None:
+        """추가 프롬프트를 바꾸고 저장한다(빈 문자열이면 지운다). 답을 만드는 중이면 끝난 뒤에 바꾼다.
+        프로세스를 다시 띄우지 않고, 다음 말에 알림으로 붙여 넣는다(`notes_for`)."""
+        text = text.strip()[:CUSTOM_LIMIT]
+        async with self.turn:
+            if text == self.custom:
+                return
+            self.custom = text
+            if text:
+                tmp = self.custom_path + ".tmp"
+                with open(tmp, "w") as f:
+                    f.write(text + "\n")
+                os.replace(tmp, self.custom_path)
+            else:
+                try:
+                    os.remove(self.custom_path)
+                except FileNotFoundError:
+                    pass
+            self.versions["custom"] += 1
+            self.save_llm()
+            await self.broadcast({"type": "custom_prompt", "text": self.custom})
+            log.info("chat: custom prompt %s (%d chars)", "set" if text else "cleared", len(text))
+
+    async def describe_llm(self) -> dict:
+        """대화창에 보낼 LLM 설정과 고를 수 있는 프로바이더·모델·생각 깊이."""
+        choices = []
+        for name, provider in self.providers.items():
+            choices.append({"name": name, "label": provider.label, "efforts": list(provider.efforts), "models": await provider.models()})
+        return {**self.llm.describe(), "providers": choices}
+
+    async def set_llm(self, provider: str | None, model: str | None, effort: str | None) -> None:
+        """쓸 프로바이더, 모델, 생각 깊이를 바꾸고 저장한다(빠진 값은 지금 값을 유지한다). 답을 만드는 중이면 끝난 뒤에 바꾼다.
+        프로바이더를 바꾸면 이전 프로바이더의 프로세스를 내리고(세션은 남는다) 새 프로바이더를 띄운다."""
+        async with self.turn:
+            name = provider or self.active
+            if name not in self.providers:
+                await self.broadcast({"type": "error", "id": 0, "text": "unknown LLM provider: %s" % name})
+                return
+            target = self.providers[name]
+            model = (model or target.model or target.default_model).strip()
+            effort = effort or target.effort
+            if effort not in target.efforts:
+                await self.broadcast({"type": "error", "id": 0, "text": "%s does not support effort %r" % (target.label, effort)})
+                return
+            try:
+                if name != self.active:
+                    await self.llm.close()
+                    self.active = name
+                fresh = target.fresh()
+                await target.configure(model, effort)
+                self.mark_applied(target, fresh_only=True, was_fresh=fresh)
+            except ProviderError as e:
+                log.warning("llm: %s", e)
+                await self.broadcast({"type": "error", "id": 0, "text": str(e)})
+            self.save_llm()
+            await self.broadcast({"type": "llm", **await self.describe_llm()})
+            log.info("chat: llm %s", self.llm.describe())
+
+    def load_memory(self) -> list[dict]:
+        try:
+            with open(self.memory_path) as f:
+                data = json.load(f)
+            return [m for m in data.get("memory", []) if isinstance(m, dict) and isinstance(m.get("text"), str)][-MEMORY_LIMIT:]
+        except (OSError, ValueError):
+            return []
+
+    def save_memory(self) -> None:
+        tmp = self.memory_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"memory": self.memory[-MEMORY_LIMIT:]}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.memory_path)
+
+    def remember(self, text: str) -> bool:
+        """사실 하나를 기억에 더한다. 이미 있으면 False."""
+        if not text or any(m["text"] == text for m in self.memory):
+            return False
+        self.memory.append({"text": text, "time": int(time.time())})
+        del self.memory[:-MEMORY_LIMIT]
+        self.save_memory()
+        log.info("memory: %d facts (+1)", len(self.memory))
+        return True
+
+    def save(self) -> None:
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"messages": self.messages[-HISTORY_LIMIT:]}, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    async def broadcast(self, event: dict, stages: bool = False, consoles: bool = True) -> None:
+        """대화창 모두에(`stages`면 덱 화면에도, `consoles`가 False면 덱 화면에만) 이벤트를 보낸다."""
+        text = json.dumps(event, ensure_ascii=False)
+        groups = ([self.clients] if consoles else []) + ([self.stages] if stages else [])
+        for group in groups:
+            for ws in list(group):
+                try:
+                    await ws.send(text)
+                except websockets.ConnectionClosed:
+                    group.discard(ws)
+
+    def add(self, role: str, text: str, message_id: int | None = None) -> dict:
+        message = {"id": message_id or next(self.ids), "role": role, "text": text, "time": int(time.time())}
+        self.messages.append(message)
+        del self.messages[:-HISTORY_LIMIT]
+        self.save()
+        return message
+
+    async def attach(self, ws, peer: str) -> None:
+        """인증을 마친 대화창 연결: 지금까지의 대화를 보내고, 들어오는 요청을 처리한다."""
+        log.info("%s: console connected", peer)
+        self.clients.add(ws)
+        try:
+            reply = {"id": self.reply["id"], "text": self.reply["text"]} if self.reply else None
+            await ws.send(json.dumps({"type": "history", "messages": self.messages, "reply": reply, "llm": await self.describe_llm(),
+                                      "memory": len(self.memory), "custom_prompt": self.custom}, ensure_ascii=False))
+            async for raw in ws:
+                if not isinstance(raw, str):
+                    continue
+                try:
+                    request = json.loads(raw)
+                except ValueError:
+                    continue
+                kind = request.get("type")
+                if kind == "say":
+                    text = str(request.get("text", "")).strip()[:TEXT_LIMIT]
+                    if text:
+                        asyncio.create_task(self.say(text))
+                elif kind == "reset":
+                    asyncio.create_task(self.reset())
+                elif kind == "forget":
+                    asyncio.create_task(self.forget())
+                elif kind == "custom_prompt" and isinstance(request.get("text"), str):
+                    asyncio.create_task(self.set_custom(request["text"]))
+                elif kind == "llm_config":
+                    pick = lambda key: request.get(key) if isinstance(request.get(key), str) and request.get(key).strip() else None
+                    asyncio.create_task(self.set_llm(pick("provider"), pick("model"), pick("effort")))
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            self.clients.discard(ws)
+            log.info("%s: console disconnected", peer)
+
+    async def attach_stage(self, ws, peer: str) -> None:
+        """인증을 마친 덱 화면 연결(`role` "stage"): 감정 이벤트, 답의 글, 답의 시작·끝을 받는다. 덱이 보내는 것은 없다."""
+        log.info("%s: stage connected", peer)
+        self.stages.add(ws)
+        try:
+            await ws.send(json.dumps({"type": "stage", "replying": self.reply is not None, "text": self.reply["spoken"] if self.reply else ""}, ensure_ascii=False))
+            async for _ in ws:
+                pass
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            self.stages.discard(ws)
+            log.info("%s: stage disconnected", peer)
+
+    async def say(self, text: str) -> None:
+        await self.broadcast({"type": "message", **self.add("user", text)})
+        async with self.turn:
+            provider = self.llm
+            notes = self.notes_for(provider)
+            reply_id = next(self.ids)
+            self.reply = {"id": reply_id, "text": "", "spoken": ""}
+            await self.broadcast({"type": "reply_start", "id": reply_id}, stages=True)
+            sentences = Sentences()
+            tags = Tags()
+            aside = Aside()
+            index = 0
+            started = time.monotonic()
+            first = None
+            ok = False
+            try:
+                async for raw in provider.reply(notes + text):
+                    if first is None:
+                        first = time.monotonic() - started
+                    piece, found, memos = tags.feed(raw)
+                    for memo in memos:
+                        if self.remember(memo):
+                            await self.broadcast({"type": "memory", "count": len(self.memory), "text": memo})
+                    if found:
+                        emotion = next((t for t in found if t in EMOTIONS), "")
+                        gesture = next((t for t in found if t in GESTURES), "")
+                        await self.broadcast({"type": "emotion", "id": reply_id, "index": index, "emotion": emotion, "gesture": gesture}, stages=True)
+                    if not self.reply["text"]:
+                        piece = piece.lstrip()
+                    if not piece:
+                        continue
+                    index = await self.emit(reply_id, piece, aside.feed(piece), sentences, index)
+                rest = tags.flush()
+                index = await self.emit(reply_id, rest, aside.feed(rest) + aside.flush(), sentences, index)
+                for sentence in sentences.flush():
+                    await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": sentence})
+                    index += 1
+                ok = True
+            except ProviderError as e:
+                log.warning("llm: %s", e)
+                await self.broadcast({"type": "error", "id": reply_id, "text": str(e)})
+            except Exception as e:
+                log.exception("llm failed")
+                await self.broadcast({"type": "error", "id": reply_id, "text": "assistant error: %s" % e})
+            finally:
+                answer = self.reply["text"].strip()
+                self.reply = None
+                if ok:
+                    self.mark_applied(provider)
+                if answer:
+                    message = self.add("assistant", answer, reply_id)
+                    await self.broadcast({"type": "message", **message})
+                await self.broadcast({"type": "reply_end", "id": reply_id}, stages=True)
+                log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name, len(answer), first or 0,
+                         time.monotonic() - started, " (with notes)" if notes else "")
+
+    async def emit(self, reply_id: int, piece: str, spoken: str, sentences: Sentences, index: int) -> int:
+        """답 조각을 내보낸다: 전체(`piece`)는 대화창에, 말로 내보낼 부분(`spoken`, 출처 목록을 뺀 것)은 덱 자막과 TTS 문장으로. 다음 문장 번호를 돌려준다."""
+        if piece:
+            self.reply["text"] += piece
+            await self.broadcast({"type": "reply", "id": reply_id, "delta": piece})
+        if spoken:
+            self.reply["spoken"] += spoken
+            await self.broadcast({"type": "reply", "id": reply_id, "delta": spoken}, stages=True, consoles=False)
+            for sentence in sentences.feed(spoken):
+                await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": sentence})
+                index += 1
+        return index
+
+    async def forget(self) -> None:
+        """기억한 사실을 모두 지운다(대화 맥락은 그대로 둔다). 다음 말에 알림으로 알린다."""
+        async with self.turn:
+            self.memory = []
+            self.save_memory()
+            self.versions["forget"] += 1
+            self.save_llm()
+            await self.broadcast({"type": "memory", "count": 0, "text": ""})
+            log.info("memory: forgotten")
+
+    async def reset(self) -> None:
+        """대화를 처음부터 다시 시작한다. 모든 프로바이더의 세션을 지우고, 쓰는 프로바이더는 새 대화로 다시 띄운다."""
+        async with self.turn:
+            self.messages = []
+            self.save()
+            for name, provider in self.providers.items():
+                if name != self.active:
+                    await provider.forget_session()
+            try:
+                await self.llm.reset()
+                self.mark_applied(self.llm)
+            except ProviderError as e:
+                log.warning("llm: %s", e)
+            await self.broadcast({"type": "reset"})
+            log.info("chat: conversation reset")

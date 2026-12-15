@@ -6,17 +6,18 @@
 # `rust`는 기기 타깃(`aarch64-unknown-linux-musl`)으로 크로스 컴파일 가능한 cargo/rustc 툴체인이다(`tossd` 빌드에 사용).
 # `tossd`의 TLS(`ring`)는 C 코드를 포함하므로 기기 타깃용 C 컴파일러로 clang을 쓴다(libc 헤더 없이 빌드된다).
 # 옵션 기본값은 파일 하단(`sshDefaults` 등 및 `buildImage` 정의)에, 각 옵션 설명은 `docs/02-progress.md` 2.6절에 있다.
-# 출력 디렉터리에는 이미지 3종이 담기며, 개별 파생물(`kernel`, `dtb`, `initramfs`, `rootfs`, `boot`, `recovery`, `tools`, `tossd`)을 `passthru` 속성으로 노출한다.
+# 출력 디렉터리에는 이미지 3종이 담기며, 개별 파생물(`kernel`, `dtb`, `initramfs`, `rootfs`, `boot`, `recovery`, `tools`, `tossd`, `live2d`)을 `passthru` 속성으로 노출한다.
 # `boot-inputs.json`에는 부트 이미지를 다시 묶는 데 필요한 입력(커널, DTB, initramfs 경로, 커맨드라인)과 스플래시 설정이 담긴다.
 # 부팅 스플래시의 그림은 저작권 때문에 저장소에 두지 않는다. 이 빌드는 그림 없이 부트 이미지를 만들고, 그림(`local/splash/`)은
 # `src/scripts/make-boot.sh`가 빌드 뒤에 initramfs에 덧붙여 `dist/boot.img`로 다시 묶는다. 이 빌드는 재생기 `splash-play`만 넣는다.
 #
-# 빌드 입력은 네 가지로 나뉜다.
+# 빌드 입력은 다섯 가지로 나뉜다.
 #   1. 이 저장소의 파일(`src/os/`, `src/app/`, `src/scripts/` 일부)   — git으로 추적
 #   2. nixpkgs가 고정하는 소스/도구(커널 소스, 빌드 툴)    — `flake.lock`
-#   3. Alpine 패키지(버전 및 해시 고정)                   — `src/os/alpine/lock.json`
+#   3. Alpine 패키지(버전 및 해시 고정, 빌드 전용 개발 패키지 포함) — `src/os/alpine/lock.json`
 #   4. 순정 펌웨어 추출물(무선 펌웨어, 순정 커널)           — `src/os/stock.json`에 해시만 기록
-# 4번은 제조사 소유 바이너리이므로 저장소에 넣지 않고 `src/scripts/stock-to-store.sh`로 Nix 스토어에 등록한다.
+#   5. Live2D Cubism Core와 Framework(`toss.live2d`일 때만) — `src/app/live2d/cubism.json`(Core는 해시만 기록)
+# 4번과 5번의 Core는 남이 소유한 바이너리이므로 저장소에 넣지 않고 `src/scripts/stock-to-store.sh`, `src/scripts/cubism-to-store.sh`로 Nix 스토어에 등록한다.
 #
 # 구성 파일은 세 개로 나뉜다.
 #   nix/inputs.nix   3번과 4번 입력(Alpine 패키지, 순정 펌웨어 추출물)
@@ -42,6 +43,8 @@ let
     declared
     firmware
     stockBoot
+    cubism
+    facedetection
     ;
   inherit (import ./kernel.nix { inherit pkgs only; }) kernel dtb;
 
@@ -142,6 +145,57 @@ let
     '';
     dontFixup = true;
   };
+  sysrootPackages = [
+    "musl"
+    "musl-dev"
+    "libgcc"
+    "libgcc-static"
+    "gcc"
+    "libstdc++"
+    "libstdc++-dev"
+    "libpcre2-16"
+    "qt6-qtbase"
+    "qt6-qtbase-x11"
+    "qt6-qtbase-dev"
+    "qt6-qtdeclarative"
+    "qt6-qtdeclarative-dev"
+    "mesa-gles"
+    "mesa-dev"
+    "libcamera"
+    "libcamera-dev"
+    "libjpeg-turbo"
+    "libjpeg-turbo-dev"
+    "qt6-qtwebsockets"
+    "qt6-qtwebsockets-libs"
+    "qt6-qtwebsockets-dev"
+  ];
+  sysroot = pkgs.runCommand "toss-front-sysroot" { } ''
+    mkdir -p $out
+    for a in ${lib.concatMapStringsSep " " apkOf sysrootPackages}; do
+      tar -xzf "$a" -C $out --warning=no-unknown-keyword
+    done
+    rm -f $out/.PKGINFO $out/.SIGN.* $out/.pre-* $out/.post-* $out/.trigger
+  '';
+  live2d = pkgs.runCommand "toss-live2d"
+    {
+      nativeBuildInputs = [
+        pkgs.llvmPackages.clang-unwrapped
+        pkgs.llvmPackages.lld
+        pkgs.qemu-user
+      ];
+      src = only (
+        fs.unions [
+          ../src/app/live2d
+          ./build-live2d.sh
+        ]
+      );
+      inherit sysroot facedetection;
+      inherit (cubism) core framework;
+    }
+    ''
+      bash $src/nix/build-live2d.sh
+    '';
+
   tossFiles = only (
     fs.unions [
       ../src/app/ui
@@ -194,6 +248,7 @@ let
         tossEnable = lib.boolToString toss.enable;
         tossd = lib.optionalString toss.enable "${tossd}";
         tossFiles = lib.optionalString toss.enable "${tossFiles}";
+        live2d = lib.optionalString (toss.enable && toss.live2d) "${live2d}";
         zoneinfo = "${pkgs.tzdata}/share/zoneinfo/${ntp.timezone}";
       }
       ''
@@ -268,6 +323,7 @@ let
 
   tossDefaults = {
     enable = false;
+    live2d = false;
   };
 
   splashDefaults = {
@@ -362,6 +418,7 @@ let
             boot
             recovery
             tossd
+            live2d
             ;
         };
       }

@@ -12,6 +12,7 @@
 //   shift backspace enter hide globe   가상 키보드 기능 키
 //   heart hearton queue device         Spotify: 좋아요(빈 하트 / 채운 하트), 대기열, 재생 기기(음량 믹서의 출력 장치 선택에도 쓴다)
 //   speaker mute                       음량 믹서: 소리 켜짐(스피커와 음파), 음소거(스피커와 x)
+//   deck assistant down                화면 모드: 덱(타일 4개), 어시스턴트(머리와 어깨), 모드 메뉴를 여는 아래쪽 화살표
 import QtQuick
 import QtQuick.Shapes
 
@@ -65,7 +66,10 @@ Shape {
         queue: "M3.5 6 H19.5 M3.5 11 H19.5 M3.5 16 H11",
         device: "M3.5 5 H20.5 V15.5 H3.5 Z M8.5 19.5 H15.5 M12 15.5 V19.5",
         speaker: "M15 9 A4.2 4.2 0 0 1 15 15 M17.6 6.2 A8 8 0 0 1 17.6 17.8",
-        mute: "M15.5 9 L21 14.5 M21 9 L15.5 14.5"
+        mute: "M15.5 9 L21 14.5 M21 9 L15.5 14.5",
+        deck: "M4 4 H10.5 V10.5 H4 Z M13.5 4 H20 V10.5 H13.5 Z M4 13.5 H10.5 V20 H4 Z M13.5 13.5 H20 V20 H13.5 Z",
+        assistant: "M8.5 8 A3.5 3.5 0 1 0 15.5 8 A3.5 3.5 0 1 0 8.5 8 Z M4.5 20.5 C5 16.5 8 14.5 12 14.5 C16 14.5 19 16.5 19.5 20.5",
+        down: "M6 9 L12 15 L18 9"
     })
 
     width: size

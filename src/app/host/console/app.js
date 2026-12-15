@@ -18,6 +18,8 @@
 // Spotify 연결은 빈 탭을 먼저 연 뒤(팝업 차단을 피하려고 클릭 직후에 연다) API가 돌려준 Spotify 승인 주소로 보낸다.
 // 로그인을 마치면 Spotify가 이 콘솔의 `/spotify/callback`으로 돌아오고, 그 탭에 결과가 표시된다.
 // 명령 편집의 "Discord" 종류는 셸 커맨드 대신 Discord 동작(state.discord_actions)을 고른다. 실제 종류(스위치 등)는 동작이 정한다.
+// 어시스턴트 대화창은 /api/state와 따로 /api/assistant를 롱 폴링한다(받은 `version`을 다시 주면 바뀔 때까지 기다렸다가 답한다).
+// 대화 기록은 다시 그리지 않고 새 줄만 덧붙이며, 만들고 있는 답은 맨 아래 한 줄을 고쳐 쓴다. 맨 아래를 보고 있을 때만 자동으로 내린다.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -104,7 +106,7 @@ function showConnect(why) {
   $("connect").hidden = false;
   $("connect-why").textContent = why;
   $("origin-hint").textContent = api === location.origin ? "" : " 이 페이지는 toss-connector가 직접 제공한 페이지가 아닙니다. PC에서 출처를 먼저 허용하세요: toss-connector console allow " + location.origin;
-  for (const id of ["decks-section", "commands-section", "links-section", "about-section"]) $(id).hidden = true;
+  for (const id of ["assistant-section", "decks-section", "commands-section", "links-section", "about-section"]) $(id).hidden = true;
   $("link").firstElementChild.className = "lamp bad";
   $("link-text").textContent = "연결 안 됨";
 }
@@ -140,7 +142,8 @@ async function refresh() {
     $("connect").hidden = true;
     $("token").value = "";
   }
-  for (const id of ["decks-section", "commands-section", "links-section", "about-section"]) $(id).hidden = false;
+  for (const id of ["assistant-section", "decks-section", "commands-section", "links-section", "about-section"]) $(id).hidden = false;
+  if (!assistantPolling) pollAssistant();
   draw();
 }
 
@@ -492,6 +495,108 @@ function drawAbout() {
     h("p", {}, state.origins.length ? "허용된 외부 출처: " + state.origins.join(", ") : "허용된 외부 출처가 없습니다."),
     h("p", {}, "출처 허용/해제는 터미널에서만 변경할 수 있습니다: ", h("code", {}, "toss-connector console allow <출처>"), " / ", h("code", {}, "deny <출처>")));
 }
+
+let assistantPolling = false;
+let assistantVersion = null;
+let assistant = null;
+const shownIds = [];
+
+function clock(t) {
+  const d = new Date(t * 1000);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function bubble(role, text, time, pending) {
+  return h("div", { class: "msg " + role + (pending ? " pending" : "") }, text, time ? h("time", {}, clock(time)) : null);
+}
+
+function drawAssistant(a) {
+  const log = $("a-log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const ids = a.messages.map((m) => m.id);
+  const same = ids.length >= shownIds.length && shownIds.every((id, i) => ids[i] === id);
+  if (!same) {
+    log.replaceChildren();
+    shownIds.length = 0;
+  }
+  log.querySelector(".pending")?.remove();
+  for (const m of a.messages.slice(shownIds.length)) {
+    log.append(bubble(m.role, m.text, m.time));
+    shownIds.push(m.id);
+  }
+  if (a.reply) log.append(bubble("assistant", a.reply.text || "...", 0, true));
+  if (!a.messages.length && !a.reply) log.replaceChildren(h("div", { class: "empty" }, a.connected ? "아직 대화가 없습니다." : ""));
+  if (atBottom || !same) log.scrollTop = log.scrollHeight;
+  const llm = (a.llm && a.llm.provider ? " · " + [a.llm.provider, a.llm.model, a.llm.effort].filter(Boolean).join(" ") : "") + " · 기억 " + (a.memory || 0) + "개";
+  $("a-lamp").className = "lamp" + (a.connected ? " on" : a.configured ? " bad" : "");
+  $("a-status").textContent = !a.configured ? "어시스턴트 서버가 설정되지 않았습니다. 서버 설정에서 주소와 토큰을 입력하세요."
+    : a.connected ? "연결됨 · " + a.server + llm + (a.error ? " · " + a.error : "")
+    : "연결 안 됨 · " + a.server + (a.error ? " · " + a.error : "");
+  if (!a.configured && $("a-config").hidden) {
+    $("a-config").hidden = false;
+    $("a-server").value = a.server;
+  }
+  $("a-send").disabled = !a.connected || !!a.reply;
+  $("a-reset").disabled = !a.connected || !!a.reply;
+  $("a-forget").disabled = !a.connected || !!a.reply || !a.memory;
+}
+
+async function pollAssistant() {
+  assistantPolling = true;
+  while (true) {
+    try {
+      const q = assistantVersion == null || document.hidden ? "" : "?since=" + assistantVersion;
+      assistant = await call("GET", "/api/assistant" + q);
+      assistantVersion = assistant.version;
+      drawAssistant(assistant);
+      if (document.hidden) await new Promise((r) => setTimeout(r, 1500));
+    } catch (e) {
+      $("a-status").textContent = e.message;
+      $("a-lamp").className = "lamp bad";
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+async function sendAssistant() {
+  const text = $("a-text").value.trim();
+  if (!text || $("a-send").disabled) return;
+  try {
+    await call("POST", "/api/assistant/say", { text });
+    $("a-text").value = "";
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$("a-form").onsubmit = (e) => { e.preventDefault(); sendAssistant(); };
+$("a-text").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendAssistant();
+  }
+};
+$("a-settings").onclick = () => {
+  const f = $("a-config");
+  f.hidden = !f.hidden;
+  if (!f.hidden && assistant) $("a-server").value = assistant.server;
+};
+$("a-config").onsubmit = async (e) => {
+  e.preventDefault();
+  const saved = await act("POST", "/api/assistant/config", { server: $("a-server").value, token: $("a-token").value }, "저장했습니다. 서버에 다시 연결합니다.");
+  if (saved) {
+    $("a-token").value = "";
+    $("a-config").hidden = true;
+  }
+};
+$("a-forget").onclick = async () => {
+  if (await ask("기억 지우기", "어시스턴트가 대화에서 기억해 둔 사실(이름, 취향 등)을 모두 지웁니다. 대화 기록은 남습니다.", "지우기"))
+    act("POST", "/api/assistant/forget", null, "기억을 지웠습니다");
+};
+$("a-reset").onclick = async () => {
+  if (await ask("대화 초기화", "어시스턴트 서버에 남은 대화 기록과 LLM 대화 세션을 지우고 처음부터 시작합니다. 기억해 둔 사실은 남습니다.", "초기화"))
+    act("POST", "/api/assistant/reset", null, "대화를 초기화했습니다");
+};
 
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 1500);
