@@ -44,12 +44,16 @@
 //!   POST   /api/spotify/link               Spotify 로그인 시작 → `{"url": "<브라우저로 열 Spotify 승인 주소>"}` (진행 상태는 state.spotify)
 //!   POST   /api/spotify/clear              Spotify 로그인 결과 지우기
 //!   (금고 요청은 덱이 화면에서 허용 여부를 묻는 동안 최대 1분쯤 응답이 늦어질 수 있다. 연결된 덱의 금고 상태는 state.vault)
-//!   GET    /api/assistant[?since=<버전>]    어시스턴트 대화창 상태(`assistant.rs`): 접속 설정, 연결 여부, 최근 대화, 만들고 있는 답.
+//!   GET    /api/assistant[?since=<버전>]    어시스턴트 대화창 상태(`assistant.rs`): 접속 설정, 연결 여부, 최근 대화, 만들고 있는 답,
+//!                                          서버의 LLM 설정과 선택지(`llm`), 추가 프롬프트(`custom_prompt`), 기억한 사실 수(`memory`).
 //!                                          `since`가 지금 버전과 같으면 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링)
 //!   POST   /api/assistant/say              `{"text": "..."}` 어시스턴트에게 말하기(답은 위 상태로 돌아온다)
 //!   POST   /api/assistant/reset            대화를 처음부터 다시 시작(서버의 기록과 LLM 세션도 지운다. 기억은 남는다)
 //!   POST   /api/assistant/forget           서버가 기억한 사실을 모두 지운다(대화 맥락은 남는다)
 //!   POST   /api/assistant/config           `{"server": "ws://<서버>:7881", "token": "..."}` 어시스턴트 서버 접속 설정(토큰이 비어 있으면 기존 토큰 유지)
+//!   POST   /api/assistant/prompt           `{"text": "..."}` 서버의 추가 프롬프트(캐릭터 설정 등, 최대 8000자) 바꾸기. 빈 문자열이면 지운다
+//!   POST   /api/assistant/llm              `{"provider": "agy", "model": "..", "effort": "low"}` 서버가 쓸 프로바이더·모델·생각 깊이 바꾸기(빈 값은 유지)
+//!   (어시스턴트 설정은 서버에 저장되어 모든 대화창과 덱에 적용된다. 요청은 서버에 전달만 하고, 바뀐 값이나 오류는 위 상태로 돌아온다)
 //!
 //! 설정은 console.json에 저장한다: `{"port": 7880, "origins": ["https://..."]}`.
 
@@ -452,6 +456,14 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
                 "say" => a.say(b["text"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
                 "reset" => a.reset().map_err(|e| (409, e))?,
                 "forget" => a.forget().map_err(|e| (409, e))?,
+                "prompt" => {
+                    let text = b["text"].as_str().ok_or(bad("text 값이 필요합니다"))?;
+                    a.set_custom_prompt(text).map_err(|e| (409, e))?
+                }
+                "llm" => {
+                    let field = |k: &str| b[k].as_str().unwrap_or_default().to_string();
+                    a.set_llm(&field("provider"), &field("model"), &field("effort")).map_err(|e| (409, e))?
+                }
                 "config" => a.configure(b["server"].as_str().unwrap_or_default(), b["token"].as_str().filter(|t| !t.trim().is_empty())).map_err(bad)?,
                 _ => return Err((404, "존재하지 않는 경로입니다".into())),
             }

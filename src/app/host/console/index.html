@@ -33,7 +33,7 @@
     </section>
 
     <section id="assistant-section" class="panel" hidden>
-      <h2>어시스턴트 <button id="a-settings" class="key small">서버 설정</button> <button id="a-reset" class="key small">대화 초기화</button> <button id="a-forget" class="key small">기억 지우기</button></h2>
+      <h2>어시스턴트 <button id="a-prefs-open" class="key small">어시스턴트 설정</button> <button id="a-settings" class="key small">접속 설정</button> <button id="a-reset" class="key small">대화 초기화</button> <button id="a-forget" class="key small">기억 지우기</button></h2>
       <div class="box">
         <div class="row">
           <span class="lamp" id="a-lamp"></span>
@@ -45,6 +45,22 @@
           <label class="field"><span>토큰 <i>(비워 두면 저장된 토큰 유지)</i></span><input id="a-token" type="password" spellcheck="false" autocomplete="off"></label>
           <div class="actions"><button class="key accent">저장</button></div>
         </form>
+        <div id="a-prefs" class="sub" hidden>
+          <p class="note">어시스턴트 설정은 이 PC가 아니라 어시스턴트 서버에 저장되며, 모든 대화창과 덱에 똑같이 적용됩니다.</p>
+          <form id="a-llm">
+            <div class="triple">
+              <label class="field"><span>프로바이더</span><select id="a-provider"></select></label>
+              <label class="field"><span>모델</span><select id="a-model"></select></label>
+              <label class="field"><span>생각 깊이 <i>(낮을수록 빨리 답함)</i></span><select id="a-effort"></select></label>
+            </div>
+            <div class="actions"><span class="note grow" id="a-llm-note"></span><button id="a-llm-apply" class="key accent">적용</button></div>
+          </form>
+          <form id="a-custom">
+            <label class="field"><span>추가 프롬프트 <i>(캐릭터 설정, 말투, 호칭 등. 다음 답부터 모든 대화에 적용)</i></span>
+              <textarea id="a-prompt" rows="10" spellcheck="false" maxlength="8000" placeholder="비워 두면 기본 설정만 사용합니다"></textarea></label>
+            <div class="actions"><span class="note grow" id="a-prompt-note"></span><button type="button" id="a-prompt-revert" class="key">되돌리기</button><button id="a-prompt-save" class="key accent">저장</button></div>
+          </form>
+        </div>
         <div id="a-log" class="chat-log"></div>
         <form id="a-form" class="chat-input">
           <textarea id="a-text" rows="2" placeholder="어시스턴트에게 말하기 (Enter로 보내기, Shift+Enter로 줄바꿈)"></textarea>

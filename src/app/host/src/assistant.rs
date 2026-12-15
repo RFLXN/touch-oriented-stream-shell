@@ -5,6 +5,9 @@
 //! 접속 설정은 설정 디렉터리의 `assistant.json`(`{"server": "ws://<서버>:7881", "token": "<공유 토큰>"}`, 소유자 전용 0600)에 둔다.
 //! 웹 콘솔에서 바꾸며(`POST /api/assistant/config`), 토큰은 저장만 하고 다시 보여 주지 않는다. 지금은 암호화하지 않은 `ws://`만 지원한다.
 //!
+//! 어시스턴트 설정(추가 프롬프트, 프로바이더·모델·생각 깊이)은 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 똑같이 적용된다.
+//! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`custom_prompt`, `llm_config`), 서버가 알려 준 지금 값을 보여 준다.
+//!
 //! 백그라운드 스레드 하나가 서버에 붙어 있다가 끊기면 3초 뒤 다시 붙는다. 받은 대화는 메모리에만 들고 있다가(서버가 기록을 갖고 있어
 //! 다시 붙으면 `history`로 받는다) 웹 콘솔이 가져간다. 웹 콘솔은 `version`을 주고 바뀔 때까지 기다리는 방식(롱 폴링)으로 가져간다.
 use std::net::TcpStream;
@@ -28,6 +31,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(100);
 /// 한 번에 보낼 수 있는 말의 길이(서버 한도와 같다)
 const TEXT_LIMIT: usize = 4000;
+/// 추가 프롬프트의 최대 길이(서버 한도와 같다)
+const CUSTOM_LIMIT: usize = 8000;
 
 /// 접속 설정(`assistant.json`)
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -47,6 +52,10 @@ struct State {
     llm: Value,
     /// 서버가 기억하고 있는 사실 수
     memory: u64,
+    /// 서버에 저장된 추가 프롬프트(캐릭터 설정 등)
+    custom_prompt: String,
+    /// 서버가 설정 변경이나 오류를 알려 올 때마다 1씩 는다(웹 콘솔이 보낸 설정 요청의 결과가 왔는지 보는 기준)
+    settled: u64,
     messages: Vec<Value>,
     /// 만들고 있는 답: (id, 지금까지의 글)
     reply: Option<(u64, String)>,
@@ -174,6 +183,7 @@ impl Assistant {
                 s.messages = e["messages"].as_array().cloned().unwrap_or_default();
                 s.llm = e["llm"].clone();
                 s.memory = e["memory"].as_u64().unwrap_or(0);
+                s.custom_prompt = e["custom_prompt"].as_str().unwrap_or_default().to_string();
                 s.reply = e["reply"]["id"].as_u64().map(|id| (id, e["reply"]["text"].as_str().unwrap_or_default().to_string()));
             }),
             "message" => self.update(|s| {
@@ -182,7 +192,10 @@ impl Assistant {
                 let extra = s.messages.len().saturating_sub(HISTORY_LIMIT);
                 s.messages.drain(..extra);
             }),
-            "reply_start" => self.update(|s| s.reply = Some((id, String::new()))),
+            "reply_start" => self.update(|s| {
+                s.reply = Some((id, String::new()));
+                s.error.clear();
+            }),
             "reply" => self.update(|s| {
                 if let Some((rid, text)) = s.reply.as_mut() {
                     if *rid == id {
@@ -191,9 +204,19 @@ impl Assistant {
                 }
             }),
             "reply_end" => self.update(|s| s.reply = None),
-            "error" => self.update(|s| s.error = e["text"].as_str().unwrap_or_default().to_string()),
+            "error" => self.update(|s| {
+                s.error = e["text"].as_str().unwrap_or_default().to_string();
+                s.settled += 1;
+            }),
             "memory" => self.update(|s| s.memory = e["count"].as_u64().unwrap_or(0)),
-            "llm" => self.update(|s| s.llm = e.clone()),
+            "llm" => self.update(|s| {
+                s.llm = e.clone();
+                s.settled += 1;
+            }),
+            "custom_prompt" => self.update(|s| {
+                s.custom_prompt = e["text"].as_str().unwrap_or_default().to_string();
+                s.settled += 1;
+            }),
             "reset" => self.update(|s| {
                 s.messages.clear();
                 s.reply = None;
@@ -219,6 +242,8 @@ impl Assistant {
             "error": s.error,
             "llm": s.llm,
             "memory": s.memory,
+            "custom_prompt": s.custom_prompt,
+            "settled": s.settled,
             "messages": s.messages,
             "reply": s.reply.as_ref().map(|(id, text)| json!({ "id": id, "text": text })),
         })
@@ -255,6 +280,17 @@ impl Assistant {
         self.send(json!({ "type": "forget" }))
     }
 
+    /// 서버의 추가 프롬프트(캐릭터 설정 등)를 바꾼다. 빈 문자열이면 지운다. 모든 대화에 다음 답부터 적용된다.
+    pub fn set_custom_prompt(&self, text: &str) -> Result<(), String> {
+        self.send(custom_prompt_request(text)?)
+    }
+
+    /// 서버가 쓸 LLM 프로바이더, 모델, 생각 깊이를 바꾼다. 빈 값은 서버의 지금 값을 유지한다.
+    pub fn set_llm(&self, provider: &str, model: &str, effort: &str) -> Result<(), String> {
+        let llm = self.state.lock().unwrap().llm.clone();
+        self.send(llm_request(&llm, provider, model, effort)?)
+    }
+
     /// 접속 설정을 바꾼다. `token`이 None이면 저장된 토큰을 유지한다. 바꾸면 다시 접속한다.
     pub fn configure(&self, server: &str, token: Option<&str>) -> Result<(), String> {
         let server = server.trim().trim_end_matches('/').to_string();
@@ -279,6 +315,32 @@ impl Assistant {
     }
 }
 
+/// 추가 프롬프트를 바꾸는 요청. 길이가 서버 한도를 넘으면 Err.
+fn custom_prompt_request(text: &str) -> Result<Value, String> {
+    let text = text.trim();
+    if text.chars().count() > CUSTOM_LIMIT {
+        return Err(format!("추가 프롬프트는 {CUSTOM_LIMIT}자까지 쓸 수 있습니다"));
+    }
+    Ok(json!({ "type": "custom_prompt", "text": text }))
+}
+
+/// LLM 설정을 바꾸는 요청. `llm`은 서버가 알려 준 지금 설정과 선택지(`providers`)다.
+/// 선택지에 없는 프로바이더나 그 프로바이더가 받지 않는 생각 깊이는 거절한다. 모델은 목록에 없는 이름도 받는다(서버가 그대로 넘긴다).
+fn llm_request(llm: &Value, provider: &str, model: &str, effort: &str) -> Result<Value, String> {
+    let (provider, model, effort) = (provider.trim(), model.trim(), effort.trim());
+    let name = if provider.is_empty() { llm["provider"].as_str().unwrap_or_default() } else { provider };
+    if let Some(choices) = llm["providers"].as_array().filter(|c| !c.is_empty()) {
+        let choice = choices.iter().find(|c| c["name"] == name).ok_or_else(|| format!("서버에서 쓸 수 없는 프로바이더입니다: {name}"))?;
+        if !effort.is_empty() && !choice["efforts"].as_array().is_some_and(|e| e.iter().any(|e| e == effort)) {
+            return Err(format!("{name}에서 고를 수 없는 생각 깊이입니다: {effort}"));
+        }
+    }
+    if model.len() > 200 || model.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("모델 이름이 올바르지 않습니다".into());
+    }
+    Ok(json!({ "type": "llm_config", "provider": provider, "model": model, "effort": effort }))
+}
+
 /// 메시지 하나를 읽는다. 읽을 것이 없으면(읽기 시간 초과) None, 연결이 끊기면 Err.
 fn read(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<Option<Value>, String> {
     match ws.read() {
@@ -291,5 +353,51 @@ fn read(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> Result<Option<Value>, 
         Ok(_) => Ok(None),
         Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
         Err(e) => Err(format!("연결이 끊겼습니다: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn llm() -> Value {
+        json!({
+            "provider": "agy", "model": "gemini-4-neon", "effort": "low",
+            "providers": [
+                { "name": "claude-code", "label": "Claude Code", "efforts": ["low", "medium", "high"], "models": ["claude-opus-5-5"] },
+                { "name": "agy", "label": "Antigravity", "efforts": ["low", "medium"], "models": ["gemini-4-neon"] },
+            ],
+        })
+    }
+
+    #[test]
+    fn llm_request_accepts_known_choices() {
+        let r = llm_request(&llm(), " claude-code ", "claude-sonnet-5-5", "high").unwrap();
+        assert_eq!(r, json!({ "type": "llm_config", "provider": "claude-code", "model": "claude-sonnet-5-5", "effort": "high" }));
+        let r = llm_request(&llm(), "", "", "medium").unwrap();
+        assert_eq!(r["provider"], "");
+        assert_eq!(r["effort"], "medium");
+    }
+
+    #[test]
+    fn llm_request_rejects_unknown_provider_or_effort() {
+        assert!(llm_request(&llm(), "openai", "", "").is_err());
+        assert!(llm_request(&llm(), "agy", "", "high").is_err());
+        assert!(llm_request(&llm(), "", "", "max").is_err());
+        assert!(llm_request(&llm(), "agy", "bad model", "").is_err());
+    }
+
+    #[test]
+    fn llm_request_without_choices_passes_through() {
+        let r = llm_request(&Value::Null, "agy", "m", "low").unwrap();
+        assert_eq!(r["provider"], "agy");
+    }
+
+    #[test]
+    fn custom_prompt_request_trims_and_limits() {
+        assert_eq!(custom_prompt_request("  hi \n").unwrap(), json!({ "type": "custom_prompt", "text": "hi" }));
+        assert_eq!(custom_prompt_request("").unwrap()["text"], "");
+        assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT)).is_ok());
+        assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT + 1)).is_err());
     }
 }

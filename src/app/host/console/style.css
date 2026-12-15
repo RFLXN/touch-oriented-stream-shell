@@ -102,9 +102,14 @@ dialog h3, dialog > form > p { padding: 0 18px; }
 .chat-input { display: flex; gap: 10px; align-items: flex-end; padding: 12px 18px 14px; border-top: 1px solid var(--line); }
 .chat-input textarea { flex: 1; font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 10px; resize: vertical; }
 .chat-input textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sub + .sub { border-top: 1px solid var(--line); }
+.field textarea { width: 100%; font: inherit; font-size: 14px; color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 10px; resize: vertical; }
+.field textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.actions .grow { align-self: center; }
 
 @media (max-width: 640px) {
   .row { flex-wrap: wrap; }
   #pair-addr { width: 100%; }
   .step { grid-template-columns: 1fr; }
+  .triple { grid-template-columns: 1fr; }
 }

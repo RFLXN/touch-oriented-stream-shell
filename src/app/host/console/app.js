@@ -20,6 +20,8 @@
 // 명령 편집의 "Discord" 종류는 셸 커맨드 대신 Discord 동작(state.discord_actions)을 고른다. 실제 종류(스위치 등)는 동작이 정한다.
 // 어시스턴트 대화창은 /api/state와 따로 /api/assistant를 롱 폴링한다(받은 `version`을 다시 주면 바뀔 때까지 기다렸다가 답한다).
 // 대화 기록은 다시 그리지 않고 새 줄만 덧붙이며, 만들고 있는 답은 맨 아래 한 줄을 고쳐 쓴다. 맨 아래를 보고 있을 때만 자동으로 내린다.
+// 어시스턴트 설정(프로바이더·모델·생각 깊이, 추가 프롬프트)은 서버에 저장된 값을 칸에 채워 두고, 사용자가 고치지 않은 칸만 서버 값을 따라 고쳐 쓴다.
+// 적용하면 서버의 답(설정 변경 알림이나 오류, 상태의 `settled`가 바뀜)이 올 때까지 칸을 잠근다. 고친 칸은 다른 대화창이 바꿔도 덮어쓰지 않는다.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -520,6 +522,7 @@ function drawAssistant(a) {
     shownIds.length = 0;
   }
   log.querySelector(".pending")?.remove();
+  log.querySelector(".empty")?.remove();
   for (const m of a.messages.slice(shownIds.length)) {
     log.append(bubble(m.role, m.text, m.time));
     shownIds.push(m.id);
@@ -529,7 +532,7 @@ function drawAssistant(a) {
   if (atBottom || !same) log.scrollTop = log.scrollHeight;
   const llm = (a.llm && a.llm.provider ? " · " + [a.llm.provider, a.llm.model, a.llm.effort].filter(Boolean).join(" ") : "") + " · 기억 " + (a.memory || 0) + "개";
   $("a-lamp").className = "lamp" + (a.connected ? " on" : a.configured ? " bad" : "");
-  $("a-status").textContent = !a.configured ? "어시스턴트 서버가 설정되지 않았습니다. 서버 설정에서 주소와 토큰을 입력하세요."
+  $("a-status").textContent = !a.configured ? "어시스턴트 서버가 설정되지 않았습니다. 접속 설정에서 주소와 토큰을 입력하세요."
     : a.connected ? "연결됨 · " + a.server + llm + (a.error ? " · " + a.error : "")
     : "연결 안 됨 · " + a.server + (a.error ? " · " + a.error : "");
   if (!a.configured && $("a-config").hidden) {
@@ -539,7 +542,113 @@ function drawAssistant(a) {
   $("a-send").disabled = !a.connected || !!a.reply;
   $("a-reset").disabled = !a.connected || !!a.reply;
   $("a-forget").disabled = !a.connected || !!a.reply || !a.memory;
+  drawPrefs(a);
 }
+
+const filled = { llm: null, prompt: null };
+const pending = { llm: null, prompt: null };
+const PROMPT_LIMIT = 8000;
+
+function choiceOf(llm, name) {
+  return (llm.providers || []).find((p) => p.name === name) || { name, label: name, models: [], efforts: [] };
+}
+
+function fillLlm(llm, provider, model, effort) {
+  const providers = llm.providers || [];
+  const names = providers.map((p) => p.name);
+  if (provider && !names.includes(provider)) names.unshift(provider);
+  $("a-provider").replaceChildren(...names.map((n) => h("option", { value: n }, choiceOf(llm, n).label + " (" + n + ")")));
+  $("a-provider").value = provider;
+  const c = choiceOf(llm, provider);
+  const models = [...c.models];
+  if (model && !models.includes(model)) models.unshift(model);
+  const keep = provider === llm.provider ? [] : [h("option", { value: "" }, "서버에 남은 값 (처음이면 기본 모델)")];
+  $("a-model").replaceChildren(...keep, ...models.map((m) => h("option", { value: m }, m)));
+  $("a-model").value = provider === llm.provider ? model : "";
+  const efforts = c.efforts.length ? c.efforts : effort ? [effort] : [];
+  $("a-effort").replaceChildren(...efforts.map((e) => h("option", { value: e }, e)));
+  $("a-effort").value = efforts.includes(effort) ? effort : efforts[0] || "";
+}
+
+function llmFields() {
+  return [$("a-provider").value, $("a-model").value, $("a-effort").value].join("\n");
+}
+
+function drawPrefs(a) {
+  const llm = a.llm || {};
+  for (const k of ["llm", "prompt"]) if (pending[k] && a.settled !== pending[k].settled) {
+    if (!a.error || a.error === pending[k].error) filled[k] = null;
+    pending[k] = null;
+  }
+  if (filled.llm === null || llmFields() === filled.llm) {
+    fillLlm(llm, llm.provider || "", llm.model || "", llm.effort || "");
+    filled.llm = llmFields();
+  }
+  const llmChanged = llmFields() !== filled.llm;
+  $("a-llm-note").textContent = pending.llm ? "적용하는 중입니다..." : llmChanged ? "바꾼 값은 아직 적용되지 않았습니다." : llm.provider ? "지금 쓰는 설정입니다." : "";
+  for (const id of ["a-provider", "a-model", "a-effort"]) $(id).disabled = !a.connected || !!pending.llm;
+  $("a-llm-apply").disabled = !a.connected || !!pending.llm || !llmChanged;
+
+  const box = $("a-prompt");
+  if (filled.prompt === null || box.value === filled.prompt) {
+    box.value = a.custom_prompt || "";
+    filled.prompt = box.value;
+  }
+  const edited = box.value.trim() !== (a.custom_prompt || "");
+  const length = box.value.trim().length;
+  $("a-prompt-note").textContent = (pending.prompt ? "저장하는 중입니다... · " : "")
+    + (filled.prompt !== (a.custom_prompt || "") ? "다른 곳에서 서버 값이 바뀌었습니다(되돌리기로 불러오기) · " : edited ? "저장하지 않은 변경이 있습니다 · " : "")
+    + length + " / " + PROMPT_LIMIT + "자";
+  box.disabled = !a.connected || !!pending.prompt;
+  $("a-prompt-save").disabled = !a.connected || !!pending.prompt || !edited || length > PROMPT_LIMIT;
+  $("a-prompt-revert").disabled = !!pending.prompt || box.value === (a.custom_prompt || "");
+}
+
+$("a-prefs-open").onclick = () => {
+  const p = $("a-prefs");
+  p.hidden = !p.hidden;
+  if (!p.hidden && assistant) drawPrefs(assistant);
+};
+$("a-provider").onchange = () => {
+  if (!assistant) return;
+  const llm = assistant.llm || {};
+  const provider = $("a-provider").value;
+  fillLlm(llm, provider, provider === llm.provider ? llm.model || "" : "", $("a-effort").value);
+  drawPrefs(assistant);
+};
+$("a-model").onchange = $("a-effort").onchange = () => assistant && drawPrefs(assistant);
+$("a-prompt").oninput = () => assistant && drawPrefs(assistant);
+$("a-llm").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!assistant) return;
+  const body = { provider: $("a-provider").value, model: $("a-model").value, effort: $("a-effort").value };
+  pending.llm = { settled: assistant.settled, error: assistant.error };
+  drawPrefs(assistant);
+  try {
+    await call("POST", "/api/assistant/llm", body);
+  } catch (err) {
+    pending.llm = null;
+    drawPrefs(assistant);
+    toast(err.message, true);
+  }
+};
+$("a-custom").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!assistant) return;
+  pending.prompt = { settled: assistant.settled, error: assistant.error };
+  drawPrefs(assistant);
+  try {
+    await call("POST", "/api/assistant/prompt", { text: $("a-prompt").value });
+  } catch (err) {
+    pending.prompt = null;
+    drawPrefs(assistant);
+    toast(err.message, true);
+  }
+};
+$("a-prompt-revert").onclick = () => {
+  filled.prompt = null;
+  if (assistant) drawPrefs(assistant);
+};
 
 async function pollAssistant() {
   assistantPolling = true;
