@@ -7,6 +7,8 @@
 #         (덱 쪽 지연 0.3초까지를 허용 범위로 두고 정확도를 우선했다).
 #   추적  찾은 뒤: 직전 얼굴 주변(얼굴 크기의 2.2배)을 잘라 det_10g로 입력 224에서 본다. 못 찾으면 그 장은 찾기로 다시 본다.
 # 검출 전에 밝기 채널에 CLAHE(국소 대비 평활화)를 적용한다(역광에서 어두운 얼굴의 점수가 크게 오른다).
+# onnxruntime은 출력 크기가 모델에 적힌 크기와 다르면 매번 경고(`VerifyOutputSizes`)를 남기는데, SCRFD는 입력에 따라 출력 크기가 바뀌는 모델이라
+# 정상 동작에서도 검출마다 여러 줄이 쌓인다. 그래서 onnxruntime 로그는 오류(3) 이상만 남긴다.
 # 덱 센서는 가로로 달려 있어 영상이 90도 돌아가 있으므로 세로로 돌려서 찾는다. 어느 쪽으로 돌릴지는 얼굴을 찾을 때까지 두 방향을 모두
 # 시도해 정하고, 찾은 뒤에는 그 방향에 머문다(3초 동안 못 찾으면 다시 둘 다 시도한다).
 import asyncio
@@ -17,6 +19,7 @@ import time
 
 import cv2
 import numpy as np
+import onnxruntime
 import websockets
 from insightface.model_zoo.scrfd import SCRFD
 
@@ -29,6 +32,7 @@ TRACK_MARGIN = 2.2
 LOSE_AFTER_S = 3.0
 
 log = logging.getLogger("toss-assistant")
+onnxruntime.set_default_logger_severity(3)
 
 
 class Detector:
