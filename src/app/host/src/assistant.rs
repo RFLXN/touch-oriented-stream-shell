@@ -86,6 +86,8 @@ struct State {
     custom_prompt: String,
     /// 서버의 음성 언어("same", "korean", "japanese", "english")
     speech: String,
+    /// 이 PC가 문장을 목소리로 읽는지(음성 모델을 불러 둔 동안). 접속할 때와 바뀔 때 서버에 알린다
+    voice: bool,
     /// 서버가 설정 변경이나 오류를 알려 올 때마다 1씩 는다(웹 콘솔이 보낸 설정 요청의 결과가 왔는지 보는 기준)
     settled: u64,
     messages: Vec<Value>,
@@ -190,6 +192,7 @@ impl Assistant {
             s.connected = true;
             s.error.clear();
             s.outbox.clear();
+            s.outbox.push(json!({ "type": "voice", "on": s.voice }).to_string());
         });
         loop {
             let outgoing = {
@@ -238,7 +241,7 @@ impl Assistant {
             }
             "sentence" => {
                 if let Some(t) = crate::tts::get() {
-                    t.say(id, e["text"].as_str().unwrap_or_default());
+                    t.say(id, e["index"].as_u64().unwrap_or(0), e["text"].as_str().unwrap_or_default());
                 }
             }
             "reply" => self.update(|s| {
@@ -338,6 +341,26 @@ impl Assistant {
     /// 서버가 기억한 사실을 모두 지운다(대화 맥락은 남는다).
     pub fn forget(&self) -> Result<(), String> {
         self.send(json!({ "type": "forget" }))
+    }
+
+    /// 이 PC가 목소리로 읽는지 서버에 알린다(음성 모듈이 모델을 불러 두었을 때 켠다). 연결되어 있지 않으면 다음 접속 때 알린다.
+    pub fn set_voice(&self, on: bool) {
+        let mut s = self.state.lock().unwrap();
+        if s.voice == on {
+            return;
+        }
+        s.voice = on;
+        if s.connected {
+            s.outbox.push(json!({ "type": "voice", "on": on }).to_string());
+        }
+    }
+
+    /// 답의 `index`번 문장 소리가 실제로 나기 시작했거나(`start`) 끝났다(`end`)고 서버에 알린다(덱이 자막을 맞춘다).
+    pub fn playback(&self, reply: u64, index: u64, state: &str) {
+        let mut s = self.state.lock().unwrap();
+        if s.connected {
+            s.outbox.push(json!({ "type": "playback", "id": reply, "index": index, "state": state }).to_string());
+        }
     }
 
     /// 서버의 추가 프롬프트(캐릭터 설정 등)를 바꾼다. 빈 문자열이면 지운다. 모든 대화에 다음 답부터 적용된다.

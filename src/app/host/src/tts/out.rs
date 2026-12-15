@@ -4,6 +4,8 @@
 //!
 //! 재생은 이 모듈의 스레드 하나가 맡는다. 소리 조각을 받는 대로 이어 재생하고, `stop`을 받으면 남은 조각을 버리고 장치 버퍼도 비운다.
 //! 소리가 없으면 잠시 뒤 출력 스트림을 닫아, 말하지 않는 동안 다른 앱의 음량 믹서에 스트림이 남지 않게 한다.
+//! 표지(`mark`): 대기열의 그 자리까지 넣은 소리가 실제로 다 들린 순간(장치에 넣은 뒤 장치 버퍼에 남은 만큼 기다린 뒤) 알림을 부른다.
+//! 문장 소리 앞에 두면 그 문장이 들리기 시작한 순간, 뒤에 두면 다 들린 순간이 된다(덱 자막을 재생에 맞추는 데 쓴다). `stop`으로 버린 표지는 부르지 않는다.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -18,8 +20,12 @@ const PIECE: usize = SAMPLE_RATE as usize / 20;
 /// 소리가 없을 때 출력 스트림을 닫기까지의 시간
 const IDLE: Duration = Duration::from_secs(4);
 
+/// 표지에 붙이는 알림
+pub type Notice = Box<dyn FnOnce() + Send>;
+
 enum Cmd {
     Play(u64, Vec<f32>),
+    Mark(u64, Notice),
 }
 
 /// 재생기. 복제해 여러 곳에서 쓸 수 있다.
@@ -45,6 +51,11 @@ impl Player {
         let _ = self.tx.send(Cmd::Play(self.epoch.load(Ordering::SeqCst), pcm));
     }
 
+    /// 대기열의 지금 자리에 표지를 둔다. 그 앞의 소리가 다 들린 순간에 `notice`를 부른다.
+    pub fn mark(&self, notice: Notice) {
+        let _ = self.tx.send(Cmd::Mark(self.epoch.load(Ordering::SeqCst), notice));
+    }
+
     /// 재생 중인 소리와 대기열을 버린다.
     pub fn stop(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -64,7 +75,23 @@ fn run(rx: Receiver<Cmd>, epoch: Arc<AtomicU64>) {
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let Cmd::Play(at, pcm) = cmd;
+        let (at, pcm) = match cmd {
+            Cmd::Play(at, pcm) => (at, pcm),
+            Cmd::Mark(at, notice) => {
+                if at == epoch.load(Ordering::SeqCst) {
+                    let wait = out.as_ref().map(|o| o.latency()).unwrap_or_default();
+                    if wait < Duration::from_millis(5) {
+                        notice();
+                    } else {
+                        thread::spawn(move || {
+                            thread::sleep(wait);
+                            notice();
+                        });
+                    }
+                }
+                continue;
+            }
+        };
         if at != epoch.load(Ordering::SeqCst) {
             continue;
         }
@@ -100,6 +127,8 @@ trait Output {
     fn flush(&mut self);
     /// 넣은 소리를 끝까지 재생한다.
     fn drain(&mut self);
+    /// 장치에 넣었지만 아직 들리지 않은 소리의 길이
+    fn latency(&self) -> Duration;
 }
 
 #[cfg(target_os = "linux")]
@@ -120,6 +149,9 @@ fn open() -> Result<Box<dyn Output>, String> {
         }
         fn drain(&mut self) {
             let _ = self.0.drain();
+        }
+        fn latency(&self) -> Duration {
+            self.0.get_latency().map(|l| Duration::from_micros(l.0)).unwrap_or_default()
         }
     }
 
@@ -180,6 +212,10 @@ fn open() -> Result<Box<dyn Output>, String> {
                 thread::sleep(Duration::from_millis(10));
             }
             let _ = unsafe { self.client.Stop() };
+        }
+        fn latency(&self) -> Duration {
+            let frames = unsafe { self.client.GetCurrentPadding() }.unwrap_or(0);
+            Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64)
         }
     }
 

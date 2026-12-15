@@ -237,7 +237,8 @@ class Aside:
 
 
 class Speech:
-    """TTS로 읽을 문장을 정한다. 내놓는 것은 (읽을 문장, 번역이면 그 번역 아니면 None)의 목록이다.
+    """TTS로 읽을 문장을 정한다. 내놓는 것은 (읽을 문장, 번역이면 그 번역 아니면 None, 그 문장에 해당하는 화면 글)의 목록이다.
+    화면 글은 덱이 그 문장을 읽기 시작할 때 자막으로 띄운다.
 
     번역하지 않으면(`translate` False) 화면 글의 문장을 그대로 읽는다(번역 태그가 와도 버린다).
     번역하면 `[say: ...]`가 그 앞의 마지막 문장(끝나지 않은 문장이 있으면 그것, 없으면 마지막으로 끝난 문장)을 대신해 읽힌다.
@@ -248,35 +249,36 @@ class Speech:
         self.sentences = Sentences()
         self.unpaired: list[str] = []
 
-    def text(self, spoken: str) -> list[tuple[str, str | None]]:
+    def text(self, spoken: str) -> list[tuple[str, str | None, str]]:
         """화면 글(출처 목록을 뺀 것)의 조각을 받는다."""
-        out: list[tuple[str, str | None]] = []
+        out: list[tuple[str, str | None, str]] = []
         if self.translate and self.unpaired and spoken.strip():
-            out += [(s, None) for s in self.unpaired]
+            out += [(s, None, s) for s in self.unpaired]
             self.unpaired = []
         done = self.sentences.feed(spoken)
         if self.translate:
             self.unpaired += done
         else:
-            out += [(s, None) for s in done]
+            out += [(s, None, s) for s in done]
         return out
 
-    def say(self, translated: str) -> list[tuple[str, str | None]]:
+    def say(self, translated: str) -> list[tuple[str, str | None, str]]:
         """번역 태그 하나를 받는다."""
         if not self.translate:
             return []
         partial = self.sentences.flush()
+        covered = partial[0] if partial else (self.unpaired[-1] if self.unpaired else "")
         before = self.unpaired if partial else self.unpaired[:-1]
-        out: list[tuple[str, str | None]] = [(s, None) for s in before]
+        out: list[tuple[str, str | None, str]] = [(s, None, s) for s in before]
         self.unpaired = []
         text = speakable(translated)
         if text:
-            out.append((text, text))
+            out.append((text, text, covered))
         return out
 
-    def flush(self) -> list[tuple[str, str | None]]:
+    def flush(self) -> list[tuple[str, str | None, str]]:
         """답이 끝났다. 남은 문장을 원문 그대로 내놓는다."""
-        out = [(s, None) for s in self.unpaired + self.sentences.flush()]
+        out = [(s, None, s) for s in self.unpaired + self.sentences.flush()]
         self.unpaired = []
         return out
 
@@ -297,6 +299,7 @@ class Chat:
         self.llm_path = os.path.join(state_dir, "llm.json")
         self.clients: set = set()
         self.stages: set = set()
+        self.voices: set = set()
         self.turn = asyncio.Lock()
         self.reply: dict | None = None
         self.messages: list[dict] = self.load()
@@ -551,6 +554,13 @@ class Chat:
                     asyncio.create_task(self.forget())
                 elif kind == "custom_prompt" and isinstance(request.get("text"), str):
                     asyncio.create_task(self.set_custom(request["text"]))
+                elif kind == "voice":
+                    (self.voices.add if request.get("on") is True else self.voices.discard)(ws)
+                elif kind == "playback" and isinstance(request.get("id"), int) and isinstance(request.get("index"), int):
+                    state = request.get("state")
+                    if state in ("start", "end"):
+                        asyncio.create_task(self.broadcast({"type": "playback", "id": request["id"], "index": request["index"], "state": state},
+                                                           stages=True, consoles=False))
                 elif kind == "speech_language" and isinstance(request.get("language"), str):
                     asyncio.create_task(self.set_speech(request["language"]))
                 elif kind == "llm_config":
@@ -560,6 +570,7 @@ class Chat:
             pass
         finally:
             self.clients.discard(ws)
+            self.voices.discard(ws)
             log.info("%s: console disconnected", peer)
 
     async def attach_stage(self, ws, peer: str) -> None:
@@ -568,7 +579,8 @@ class Chat:
         self.stages.add(ws)
         try:
             await ws.send(json.dumps({"type": "stage", "replying": self.reply is not None, "text": self.reply["spoken"] if self.reply else "",
-                                      "translation": self.reply["translation"] if self.reply else ""}, ensure_ascii=False))
+                                      "translation": self.reply["translation"] if self.reply else "", "user": self.reply["user"] if self.reply else "",
+                                      "voice": self.reply["voice"] if self.reply else False}, ensure_ascii=False))
             async for _ in ws:
                 pass
         except websockets.ConnectionClosed:
@@ -583,8 +595,8 @@ class Chat:
             provider = self.llm
             notes = self.notes_for(provider)
             reply_id = next(self.ids)
-            self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": ""}
-            await self.broadcast({"type": "reply_start", "id": reply_id}, stages=True)
+            self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": "", "user": text, "voice": bool(self.voices)}
+            await self.broadcast({"type": "reply_start", "id": reply_id, "user": text, "voice": bool(self.voices)}, stages=True)
             speech = Speech(self.speech != "same")
             tags = Tags()
             aside = Aside()
@@ -634,7 +646,7 @@ class Chat:
                 if answer:
                     message = self.add("assistant", answer, reply_id)
                     await self.broadcast({"type": "message", **message})
-                await self.broadcast({"type": "reply_end", "id": reply_id}, stages=True)
+                await self.broadcast({"type": "reply_end", "id": reply_id, "lines": index}, stages=True)
                 log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name, len(answer), first or 0,
                          time.monotonic() - started, " (with notes)" if notes else "")
 
@@ -649,13 +661,16 @@ class Chat:
             index = await self.speak(reply_id, speech.text(spoken), index)
         return index
 
-    async def speak(self, reply_id: int, items: list[tuple[str, str | None]], index: int) -> int:
-        """읽을 문장(`sentence`)을 대화창에 보낸다. 번역이면 `translation`으로 대화창과 덱 화면에도 알린다. 다음 문장 번호를 돌려준다."""
-        for text, translation in items:
+    async def speak(self, reply_id: int, items: list[tuple[str, str | None, str]], index: int) -> int:
+        """읽을 문장(`sentence`)을 대화창에 보낸다. 번역이면 `translation`으로 대화창과 덱 화면에도 알린다.
+        덱 화면에는 같은 번호의 자막 줄(`line`: 화면 글과 번역)도 보낸다(덱이 그 문장의 재생이 시작될 때 띄운다). 다음 문장 번호를 돌려준다."""
+        for text, translation, display in items:
             await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": text})
             if translation:
                 self.reply["translation"] = (self.reply["translation"] + " " + translation).strip()
                 await self.broadcast({"type": "translation", "id": reply_id, "index": index, "text": translation}, stages=True)
+            await self.broadcast({"type": "line", "id": reply_id, "index": index, "text": display, "translation": translation or ""},
+                                 stages=True, consoles=False)
             index += 1
         return index
 

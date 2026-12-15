@@ -6,9 +6,11 @@
 //   감정에 맞는 표정은 모델의 표정 이름(`Live2DView.expressions`, VTube Studio 단축키 이름)에서 `moods`의 낱말로 찾는다. 맞는 표정이 없으면 표정을 지운다.
 //   표정 파일과 함께 표준 얼굴 파라미터로 기분(`Live2DView.mood`)도 바꾼다(입꼬리, 눈웃음, 눈썹). 표정 파일이 없는 모델도 얼굴이 바뀐다.
 //   태그에 동작이 없으면 감정에 따라 기본 동작(`gestures`)을 한다. 답이 끝나고 10초가 지나면 평소 얼굴로 돌아간다.
-// 자막: 답의 글(`AssistantLink.text`)을 아래쪽 디스플레이에 글자가 오는 대로 보여 준다. 길면 마지막 부분이 보이도록 아래에 맞추고,
-//   답이 끝나고 10초가 지나면(표정이 돌아갈 때) 숨긴다. 화면을 누르면 바로 숨긴다.
-//   서버가 목소리를 다른 언어로 옮겨 읽으면(음성 언어) 그 번역(`AssistantLink.translation`)을 자막 아래에 작게 함께 보인다(`translation`이 켜져 있을 때).
+// 자막: 아래쪽 디스플레이에 이번 답의 사용자 말(오른쪽 정렬, 흐리게), 답을 기다리는 동안 진행 중 표시(점 셋), 답의 자막(`AssistantLink.caption`)을
+//   차례로 보여 준다. 길면 마지막 부분이 보이도록 아래에 맞춘다. 화면을 누르면 답을 만들거나 읽는 중이 아닐 때 바로 숨긴다.
+//   PC의 커넥터가 목소리로 읽으면 자막은 문장의 소리가 들리기 시작할 때마다 이어 붙고, 마지막 문장이 다 들린 뒤 2.5초가 지나면 닫는다
+//   (재생 알림이 오지 않으면 답이 끝나고 60초 뒤 닫는다). 목소리로 읽지 않으면 답의 글이 오는 대로 늘어나고 답이 끝나고 10초 뒤 닫는다.
+//   서버가 목소리를 다른 언어로 옮겨 읽으면(음성 언어) 그 번역(`AssistantLink.captionTranslation`)을 자막 아래에 작게 함께 보인다(`translation`이 켜져 있을 때).
 //   source        모델 설정 파일 경로
 //   tracking      얼굴 추적(앞면 카메라) 사용 여부
 //   cameraLed     카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기(0~100%, `FaceTracker.ledLevel`)
@@ -62,7 +64,7 @@ Item {
         if (g)
             view.gesture(g)
         calm.stop()
-        if (!link.replying)
+        if (!link.replying && !link.speaking)
             calm.start()
     }
 
@@ -74,9 +76,20 @@ Item {
         onEmotion: (emotion, gesture) => root.feel(emotion, gesture)
         onReplyStarted: {
             calm.stop()
+            closing.stop()
             root.captionShown = true
         }
-        onReplyEnded: calm.restart()
+        onReplyEnded: {
+            if (link.speaking)
+                stalled.restart()
+            else
+                calm.restart()
+        }
+        onSpokenDone: {
+            stalled.stop()
+            closing.restart()
+            calm.restart()
+        }
     }
     Timer {
         id: calm
@@ -86,6 +99,16 @@ Item {
             view.mood = ""
             root.captionShown = false
         }
+    }
+    Timer {
+        id: closing
+        interval: 2500
+        onTriggered: root.captionShown = false
+    }
+    Timer {
+        id: stalled
+        interval: 60000
+        onTriggered: calm.restart()
     }
 
     FaceTracker {
@@ -107,7 +130,7 @@ Item {
         onPressed: (m) => {
             aim(m)
             root.touching = true
-            if (!link.replying)
+            if (!link.replying && !link.speaking)
                 root.captionShown = false
         }
         onPositionChanged: (m) => aim(m)
@@ -119,27 +142,64 @@ Item {
         id: caption
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.gridMargin }
         height: Math.min(captionColumn.implicitHeight + 32, parent.height * 0.3)
-        visible: root.captionShown && link.text !== ""
+        visible: root.captionShown && (link.user !== "" || link.caption !== "")
         Column {
             id: captionColumn
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16 }
             spacing: 6
             Txt {
                 width: parent.width
+                visible: link.user !== ""
+                color: Theme.displayDim
+                font.pixelSize: Theme.fBody
+                horizontalAlignment: Text.AlignRight
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                text: link.user
+            }
+            Row {
+                visible: link.waiting
+                spacing: 8
+                height: 24
+                Repeater {
+                    model: 3
+                    Rectangle {
+                        required property int index
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 9
+                        height: 9
+                        radius: 4.5
+                        color: Theme.displayInk
+                        opacity: 0.25
+                        SequentialAnimation on opacity {
+                            running: link.waiting && caption.visible
+                            loops: Animation.Infinite
+                            PauseAnimation { duration: index * 180 }
+                            NumberAnimation { to: 1; duration: 300 }
+                            NumberAnimation { to: 0.25; duration: 300 }
+                            PauseAnimation { duration: (2 - index) * 180 + 300 }
+                        }
+                    }
+                }
+            }
+            Txt {
+                width: parent.width
+                visible: link.caption !== ""
                 color: Theme.displayInk
                 font.pixelSize: Theme.fTitle
                 wrapMode: Text.Wrap
                 lineHeight: 1.15
-                text: link.text
+                text: link.caption
             }
             Txt {
                 width: parent.width
-                visible: root.translation && link.translation !== ""
+                visible: root.translation && link.captionTranslation !== ""
                 color: Theme.displayDim
                 font.pixelSize: Theme.fSmall
                 wrapMode: Text.Wrap
                 lineHeight: 1.1
-                text: link.translation
+                text: link.captionTranslation
             }
         }
     }

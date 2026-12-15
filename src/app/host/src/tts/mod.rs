@@ -12,7 +12,10 @@
 //!
 //! 순서: 같은 답의 문장은 받은 차례로 읽는다. 새 답이 시작되면(`reply_start`) 이전 답의 남은 문장과 재생 중인 소리를 버리고,
 //! 대화를 초기화해도 버린다. 문장 하나는 조각으로 나눠 합성하는 대로 재생한다(GPU에서 첫 소리까지 약 0.4~0.5초).
-//! 직전 문장의 합성이 실시간에 가까우면 소리를 2초쯤 모았다가, 실시간보다 느리면(CPU 등) 문장을 다 만든 뒤 재생해 조각 사이가 끊기지 않게 한다.
+//! 직전 문장의 합성이 실시간에 가까우면 소리를 2초쯤 모았다가(앞 문장 소리가 아직 그만큼 남아 있으면 바로), 실시간보다 느리면(CPU 등)
+//! 문장을 다 만든 뒤 재생해 조각 사이가 끊기지 않게 한다.
+//! 문장마다 소리가 실제로 들리기 시작한 순간과 다 들린 순간을 어시스턴트 서버에 알린다(`playback`, 덱이 자막을 재생에 맞춘다).
+//! 모델을 불러 둔 동안은 서버에 목소리로 읽는다고 알린다(`voice`).
 
 mod onnx_patch;
 mod out;
@@ -64,6 +67,8 @@ impl Settings {
 /// 읽을 문장 하나
 struct Job {
     reply: u64,
+    /// 답 안의 문장 번호(서버의 `sentence.index`)
+    index: u64,
     text: String,
 }
 
@@ -85,6 +90,27 @@ struct State {
     languages: Vec<String>,
     speaking: bool,
     last: Value,
+}
+
+impl State {
+    /// 목소리로 읽지 못하는 상태가 되었다고 대화창(어시스턴트 서버)에 알린다.
+    fn voice_off(&self) {
+        if let Some(a) = crate::assistant::get() {
+            a.set_voice(false);
+        }
+    }
+}
+
+/// 문장 소리가 들리기 시작했거나(`start`) 다 들렸을 때(`end`) 어시스턴트 서버에 알리는 표지 알림(시험 재생은 알리지 않는다)
+fn playback(job: &Job, state: &'static str) -> out::Notice {
+    let (reply, index) = (job.reply, job.index);
+    Box::new(move || {
+        if reply != 0 {
+            if let Some(a) = crate::assistant::get() {
+                a.playback(reply, index, state);
+            }
+        }
+    })
 }
 
 pub struct Tts {
@@ -137,14 +163,14 @@ impl Tts {
     }
 
     /// 답의 문장 하나를 읽는다(꺼져 있으면 버린다).
-    pub fn say(&self, reply: u64, text: &str) {
+    pub fn say(&self, reply: u64, index: u64, text: &str) {
         let text = text.trim();
         let mut s = self.state.lock().unwrap();
         if !s.settings.enabled || text.is_empty() {
             return;
         }
         self.switch_to(&mut s, reply);
-        s.queue.push_back(Job { reply, text: text.to_string() });
+        s.queue.push_back(Job { reply, index, text: text.to_string() });
         self.changed.notify_all();
     }
 
@@ -174,7 +200,7 @@ impl Tts {
         s.queue.clear();
         s.cut += 1;
         s.reply = 0;
-        s.queue.push_back(Job { reply: 0, text });
+        s.queue.push_back(Job { reply: 0, index: 0, text });
         self.player.stop();
         self.changed.notify_all();
         Ok(())
@@ -222,6 +248,8 @@ impl Tts {
     fn run(&self) {
         let mut engine: Option<Engine> = None;
         let mut loaded_for = u64::MAX;
+        let mut ahead = Instant::now();
+        let mut played_cut = u64::MAX;
         loop {
             let (generation, settings) = {
                 let s = self.state.lock().unwrap();
@@ -242,23 +270,45 @@ impl Tts {
                 let voice = Voice { speaker: s.settings.speaker.clone(), language: s.settings.language.clone() };
                 (job, s.cut, voice, s.settings.volume as f32 / 100.0)
             };
+            if cut != played_cut {
+                ahead = Instant::now();
+                played_cut = cut;
+            }
             let preroll = e.preroll().map(|s| (s * SAMPLE_RATE as f64) as usize);
             let mut held: Vec<f32> = Vec::new();
             let mut playing = false;
+            let queue = |held: &mut Vec<f32>, ahead: &mut Instant| {
+                let now = Instant::now();
+                *ahead = (*ahead).max(now) + std::time::Duration::from_secs_f64(held.len() as f64 / SAMPLE_RATE as f64);
+                self.player.play(held, volume);
+                held.clear();
+            };
             let result = e.speak(&job.text, &voice, &mut |pcm| {
                 if self.state.lock().unwrap().cut != cut {
                     return false;
                 }
                 held.extend_from_slice(pcm);
-                if playing || preroll.is_some_and(|p| held.len() >= p) {
-                    self.player.play(&held, volume);
-                    held.clear();
+                let queued = (ahead.saturating_duration_since(Instant::now()).as_secs_f64() * SAMPLE_RATE as f64) as usize;
+                if playing || preroll.is_some_and(|p| held.len() + queued >= p) {
+                    if !playing {
+                        self.player.mark(playback(&job, "start"));
+                    }
+                    queue(&mut held, &mut ahead);
                     playing = true;
                 }
                 true
             });
-            if !held.is_empty() && self.state.lock().unwrap().cut == cut {
-                self.player.play(&held, volume);
+            if self.state.lock().unwrap().cut == cut {
+                if !held.is_empty() {
+                    if !playing {
+                        self.player.mark(playback(&job, "start"));
+                    }
+                    queue(&mut held, &mut ahead);
+                    playing = true;
+                }
+                if playing {
+                    self.player.mark(playback(&job, "end"));
+                }
             }
             self.update(|s| {
                 s.speaking = false;
@@ -284,6 +334,7 @@ impl Tts {
         if !settings.enabled || settings.model.is_empty() {
             self.update(|s| {
                 s.status = "off";
+                s.voice_off();
                 s.error.clear();
                 s.device.clear();
             });
@@ -291,6 +342,7 @@ impl Tts {
         }
         self.update(|s| {
             s.status = "loading";
+            s.voice_off();
             s.error.clear();
         });
         let started = Instant::now();
@@ -300,6 +352,9 @@ impl Tts {
                 eprintln!("음성: 모델을 불러왔습니다({}, {}, {:.1}초)", settings.model, e.device().name(), started.elapsed().as_secs_f32());
                 self.update(|s| {
                     s.status = "ready";
+                    if let Some(a) = crate::assistant::get() {
+                        a.set_voice(true);
+                    }
                     s.device = e.device().name().into();
                     s.speakers = e.speakers();
                     s.languages = e.languages();
@@ -310,6 +365,7 @@ impl Tts {
                 eprintln!("음성: 모델을 불러오지 못했습니다: {why}");
                 self.update(|s| {
                     s.status = "error";
+                    s.voice_off();
                     s.error = why;
                 });
             }
