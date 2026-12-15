@@ -1,5 +1,6 @@
 //! 어시스턴트 대화창: 어시스턴트 서버(`src/server/assistant`, 홈서버의 toss-assistant)에 대화창으로 접속해, 웹 콘솔에서 쓴 말을 보내고 답을 받는다.
-//! 대화(LLM 호출, 대화 기록)는 서버가 맡고, 이 PC는 대화창을 보여 준다. 음성(TTS) 합성과 재생도 이 PC가 맡을 자리다(서버가 보내는 `sentence`).
+//! 대화(LLM 호출, 대화 기록)는 서버가 맡고, 이 PC는 대화창을 보여 준다. 서버가 보내는 문장(`sentence`)은 음성 모듈(`tts`)에 넘겨 이 PC에서 읽는다
+//! (새 답이 시작되면 이전 답의 소리를 멈추고, 대화가 초기화되면 모두 멈춘다).
 //!
 //! 서버 프로토콜은 `src/server/assistant/toss_assistant.py` 머리 주석에 있다. 이 모듈은 `role: "console"`로 접속한다.
 //! 접속 설정은 설정 디렉터리의 `assistant.json`(`{"server": "ws://<서버>:7881", "token": "<공유 토큰>"}`, 소유자 전용 0600)에 둔다.
@@ -9,7 +10,7 @@
 //! 서버 주소를 비워 저장하면 직접 넣은 설정을 지우고 덱에서 받은 정보로 돌아간다. 여러 덱이 서로 다른 정보를 주면 마지막에 받은 것을 쓴다.
 //!
 //! 어시스턴트 설정(추가 프롬프트, 프로바이더·모델·생각 깊이)은 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 똑같이 적용된다.
-//! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`custom_prompt`, `llm_config`), 서버가 알려 준 지금 값을 보여 준다.
+//! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`custom_prompt`, `llm_config`, `speech_language`), 서버가 알려 준 지금 값을 보여 준다.
 //!
 //! 백그라운드 스레드 하나가 서버에 붙어 있다가 끊기면 3초 뒤 다시 붙는다. 받은 대화는 메모리에만 들고 있다가(서버가 기록을 갖고 있어
 //! 다시 붙으면 `history`로 받는다) 웹 콘솔이 가져간다. 웹 콘솔은 `version`을 주고 바뀔 때까지 기다리는 방식(롱 폴링)으로 가져간다.
@@ -36,6 +37,8 @@ const POLL: Duration = Duration::from_millis(100);
 const TEXT_LIMIT: usize = 4000;
 /// 추가 프롬프트의 최대 길이(서버 한도와 같다)
 const CUSTOM_LIMIT: usize = 8000;
+/// 서버가 받는 음성 언어(`speech_language`)
+const SPEECH_LANGUAGES: [&str; 4] = ["same", "korean", "japanese", "english"];
 
 /// 접속 설정(`assistant.json`)
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -81,6 +84,8 @@ struct State {
     memory: u64,
     /// 서버에 저장된 추가 프롬프트(캐릭터 설정 등)
     custom_prompt: String,
+    /// 서버의 음성 언어("same", "korean", "japanese", "english")
+    speech: String,
     /// 서버가 설정 변경이나 오류를 알려 올 때마다 1씩 는다(웹 콘솔이 보낸 설정 요청의 결과가 왔는지 보는 기준)
     settled: u64,
     messages: Vec<Value>,
@@ -213,6 +218,7 @@ impl Assistant {
                 s.llm = e["llm"].clone();
                 s.memory = e["memory"].as_u64().unwrap_or(0);
                 s.custom_prompt = e["custom_prompt"].as_str().unwrap_or_default().to_string();
+                s.speech = e["speech"].as_str().unwrap_or("same").to_string();
                 s.reply = e["reply"]["id"].as_u64().map(|id| (id, e["reply"]["text"].as_str().unwrap_or_default().to_string()));
             }),
             "message" => self.update(|s| {
@@ -221,10 +227,20 @@ impl Assistant {
                 let extra = s.messages.len().saturating_sub(HISTORY_LIMIT);
                 s.messages.drain(..extra);
             }),
-            "reply_start" => self.update(|s| {
-                s.reply = Some((id, String::new()));
-                s.error.clear();
-            }),
+            "reply_start" => {
+                if let Some(t) = crate::tts::get() {
+                    t.begin(id);
+                }
+                self.update(|s| {
+                    s.reply = Some((id, String::new()));
+                    s.error.clear();
+                })
+            }
+            "sentence" => {
+                if let Some(t) = crate::tts::get() {
+                    t.say(id, e["text"].as_str().unwrap_or_default());
+                }
+            }
             "reply" => self.update(|s| {
                 if let Some((rid, text)) = s.reply.as_mut() {
                     if *rid == id {
@@ -246,11 +262,20 @@ impl Assistant {
                 s.custom_prompt = e["text"].as_str().unwrap_or_default().to_string();
                 s.settled += 1;
             }),
-            "reset" => self.update(|s| {
-                s.messages.clear();
-                s.reply = None;
-                s.error.clear();
+            "speech" => self.update(|s| {
+                s.speech = e["language"].as_str().unwrap_or("same").to_string();
+                s.settled += 1;
             }),
+            "reset" => {
+                if let Some(t) = crate::tts::get() {
+                    t.stop();
+                }
+                self.update(|s| {
+                    s.messages.clear();
+                    s.reply = None;
+                    s.error.clear();
+                })
+            }
             _ => {}
         }
     }
@@ -277,6 +302,7 @@ impl Assistant {
             "llm": s.llm,
             "memory": s.memory,
             "custom_prompt": s.custom_prompt,
+            "speech": s.speech,
             "settled": s.settled,
             "messages": s.messages,
             "reply": s.reply.as_ref().map(|(id, text)| json!({ "id": id, "text": text })),
@@ -317,6 +343,14 @@ impl Assistant {
     /// 서버의 추가 프롬프트(캐릭터 설정 등)를 바꾼다. 빈 문자열이면 지운다. 모든 대화에 다음 답부터 적용된다.
     pub fn set_custom_prompt(&self, text: &str) -> Result<(), String> {
         self.send(custom_prompt_request(text)?)
+    }
+
+    /// 서버의 음성 언어를 바꾼다: "same"(답의 글 그대로 읽기), "korean", "japanese", "english"(그 언어로 옮겨 읽기).
+    pub fn set_speech(&self, language: &str) -> Result<(), String> {
+        if !SPEECH_LANGUAGES.contains(&language) {
+            return Err(format!("음성 언어는 {} 중 하나여야 합니다", SPEECH_LANGUAGES.join(", ")));
+        }
+        self.send(json!({ "type": "speech_language", "language": language }))
     }
 
     /// 서버가 쓸 LLM 프로바이더, 모델, 생각 깊이를 바꾼다. 빈 값은 서버의 지금 값을 유지한다.
@@ -486,6 +520,19 @@ mod tests {
         assert_eq!(pick(half, &deck).1, "deck");
         assert!(!pick(Config::default(), &None).0.complete());
         assert_eq!(pick(Config::default(), &None).1, "");
+    }
+
+    #[test]
+    fn only_known_speech_languages_are_sent() {
+        let a = assistant("speech");
+        assert!(a.set_speech("klingon").unwrap_err().contains("음성 언어"));
+        a.state.lock().unwrap().connected = true;
+        a.set_speech("japanese").unwrap();
+        let sent: Value = serde_json::from_str(&a.state.lock().unwrap().outbox[0]).unwrap();
+        assert_eq!(sent, json!({ "type": "speech_language", "language": "japanese" }));
+        assert_eq!(a.snapshot(None, Duration::ZERO)["speech"], "", "서버가 알려 주기 전에는 바꾸지 않는다");
+        a.apply(json!({ "type": "speech", "language": "japanese" }));
+        assert_eq!(a.snapshot(None, Duration::ZERO)["speech"], "japanese");
     }
 
     #[test]

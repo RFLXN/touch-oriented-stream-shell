@@ -10,10 +10,10 @@
 //!   {"type":"result","widget":3,"seq":12,"ok":true,"error":""}   위젯이 호스트에 요청한 액션 결과. `seq`는 결과마다 증가한다
 //!                                                            (UI는 번호가 아니라 수신 시점을 보고 최근 실패만 1회 표시한다). 전송 자체를 못했을 때도 전달된다(`ok: false`).
 //!   {"type":"device","brightness":200,"brightness_min":10,"brightness_max":255,"can_power":true,"ssh":true,"can_ssh":true,
-//!    "look":{"dark":false,"glass":true},"auto_sleep":true,"mode":"deck","assistant_model":"","face_tracking":true,
+//!    "look":{"dark":false,"glass":true},"auto_sleep":true,"mode":"deck","assistant_model":"","face_tracking":true,"voice_translation":true,
 //!    "camera_led":50}
 //!                                                            기기 상태: 밝기와 허용 범위, 전원/절전 가능 여부, SSH 동작/제어 가능 여부,
-//!                                                            저장된 화면 테마, 자동 절전 여부, 화면 모드, 어시스턴트 모델 폴더 이름, 얼굴 추적 여부, 카메라 LED 밝기(변경 시마다 전송. `device.rs`).
+//!                                                            저장된 화면 테마, 자동 절전 여부, 화면 모드, 어시스턴트 모델 폴더 이름, 얼굴 추적 여부, 음성 번역 자막 여부, 카메라 LED 밝기(변경 시마다 전송. `device.rs`).
 //!                                                            UI는 받은 `look`, `mode`, `assistant_model`을 그대로 적용한다
 //!   {"type":"wifi","available":true,"phase":..,"networks":[..],...}   Wi-Fi 상태(변경 시마다 전송. `wifi.rs`의 `WifiState`)
 //!   {"type":"hosts","hosts":[{"id":..,"name":..,"connected":true,"via":"usb","media":{..}},..],
@@ -69,6 +69,7 @@
 //!   {"type":"assistant_model","name":"<폴더 이름>"}             어시스턴트 모드의 Live2D 모델 변경(`/usr/share/toss/live2d/` 아래 폴더 이름, 빈 문자열이면 기본 모델.
 //!                                                            이름 형식은 `device::valid_model`). 덱에 저장되며 결과는 `device.assistant_model`로 돌아온다
 //!   {"type":"face_tracking","on":false}                       어시스턴트 모드의 얼굴 추적(앞면 카메라) 끄기/켜기. 덱에 저장되며 결과는 `device.face_tracking`으로 돌아온다
+//!   {"type":"voice_translation","on":false}                   어시스턴트가 목소리를 다른 언어로 옮겨 읽을 때 자막 아래에 그 번역을 작게 보일지. 덱에 저장되며 결과는 `device.voice_translation`
 //!   {"type":"camera_led","level":30,"keep":true}               카메라 옆 LED 밝기(0~100%, 0이면 켜지 않음). `keep`이 true면 저장한다(슬라이더를 끄는 동안에는 false).
 //!                                                            결과는 `device.camera_led`로 돌아온다
 //!   {"type":"active"}                                        화면을 만지고 있음(자동 절전까지의 시간을 다시 센다). 다른 메시지도 같은 효과가 있다
@@ -184,6 +185,7 @@ pub enum ClientMsg {
     Mode { mode: String },
     AssistantModel { name: String },
     FaceTracking { on: bool },
+    VoiceTranslation { on: bool },
     CameraLed {
         level: u32,
         #[serde(default)]

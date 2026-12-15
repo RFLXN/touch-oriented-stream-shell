@@ -76,10 +76,13 @@ void AssistantLink::message(const QString &text)
         setConnected(true);
     } else if (type == QStringLiteral("stage")) {
         setReplying(msg.value(QStringLiteral("replying")).toBool());
-        if (m_replying)
+        if (m_replying) {
             setText(msg.value(QStringLiteral("text")).toString());
+            setTranslation(msg.value(QStringLiteral("translation")).toString());
+        }
     } else if (type == QStringLiteral("reply_start")) {
         setText(QString());
+        setTranslation(QString());
         setReplying(true);
         emit replyStarted();
     } else if (type == QStringLiteral("reply")) {
@@ -89,6 +92,10 @@ void AssistantLink::message(const QString &text)
         emit replyEnded();
     } else if (type == QStringLiteral("emotion")) {
         emit emotion(msg.value(QStringLiteral("emotion")).toString(), msg.value(QStringLiteral("gesture")).toString());
+    } else if (type == QStringLiteral("translation")) {
+        const QString piece = msg.value(QStringLiteral("text")).toString().trimmed();
+        if (!piece.isEmpty())
+            setTranslation(m_translation.isEmpty() ? piece : m_translation + QLatin1Char(' ') + piece);
     }
 }
 
@@ -116,6 +123,14 @@ void AssistantLink::setText(const QString &text)
         return;
     m_text = text;
     emit textChanged();
+}
+
+void AssistantLink::setTranslation(const QString &translation)
+{
+    if (translation == m_translation)
+        return;
+    m_translation = translation;
+    emit translationChanged();
 }
 
 void AssistantLink::setReplying(bool replying)

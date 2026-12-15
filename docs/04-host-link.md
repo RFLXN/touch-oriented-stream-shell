@@ -522,6 +522,12 @@ toss-connector command add-discord 'Discord Headset' deaf   # Discord 헤드셋 
 
 **호스트의 `assistant.json`**: 어시스턴트 서버 접속 설정(`{"server": "ws://<서버>:7881", "token": "<공유 토큰>"}`). 웹 콘솔의 "어시스턴트" → "접속 설정"이 소유자 전용(0600)으로 쓴다. 토큰은 웹 콘솔에 다시 보여 주지 않는다. 직접 넣은 설정이 없으면 파일은 비어 있거나 없으며, 이때는 페어링된 덱에서 받은 접속 정보를 메모리에만 두고 쓴다(4.10절 "어시스턴트 대화창").
 
+**호스트의 `tts.json`**: 어시스턴트 음성 설정. 웹 콘솔의 "어시스턴트" → "음성 설정"이 쓴다. 파일이나 항목이 없으면 기본값을 쓴다. 어시스턴트 설정(서버에 저장)과 달리 이 PC에만 적용된다(4.10절 "어시스턴트 음성").
+
+```json
+{ "enabled": true, "model": "/path/to/qwen3-tts-model", "speaker": "sohee", "language": "auto", "device": "gpu", "volume": 80 }
+```
+
 **호스트의 `lock`** — 실행 중인 `toss-connector`가 파일 락을 잡는 빈 파일. 동일 설정 디렉터리에서 중복 실행을 방지한다.
 
 **호스트의 `/etc/toss-connector/managed.json`** — 설정 디렉터리 외부에 두는 시스템 관리형 권한·명령 설정(읽기 전용, NixOS 모듈이 생성). 없으면 관리형 설정이 비활성 상태로 동작한다. 환경 변수 `TOSS_CONNECTOR_MANAGED`로 경로를 지정할 수 있다(빈 문자열이면 무시).
@@ -556,7 +562,7 @@ toss-connector command add-discord 'Discord Headset' deaf   # Discord 헤드셋 
 nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/toss-connector
 ```
 
-개발 중에는 `cd src/app/host && nix develop -c cargo run`. NixOS에서는 모듈로 설치해 사용자 서비스로 자동 실행한다(아래 "NixOS에 설치" 참고).
+개발 중에는 `cd src/app/host && nix develop -c cargo run`. 개발 셸에서 빌드한 실행 파일로 어시스턴트 음성을 GPU에서 돌리려면 `LD_LIBRARY_PATH`에 cargo 빌드 결과 폴더(`target/debug` 등. `libwebgpu_dawn.so`가 복사되는 곳)와 `vulkan-loader`의 `lib` 폴더를 넣어야 한다(Nix로 빌드한 패키지는 필요 없다. 아래 "NixOS에 설치"). NixOS에서는 모듈로 설치해 사용자 서비스로 자동 실행한다(아래 "NixOS에 설치" 참고).
 
 | 명령어 | 동작 |
 |---|---|
@@ -576,6 +582,8 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `toss-connector command add-discord <이름> <동작>` | Discord 동작 명령 등록(`mute`, `deaf`. 4.6절 "Discord 동작") |
 | `toss-connector command set <id 또는 이름> <값>` / `state <id 또는 이름>` | PC에서 값 설정 테스트, 현재 상태 조회 테스트(등록한 커맨드가 맞는지 확인할 때). `set`은 해당 명령의 커맨드만 실행: 스폰에 실패하거나 커맨드가 실패로 끝나면 사유를 출력하고 종료 코드 1로 종료. 상태 조회 커맨드가 있으면 설정한 값이 보일 때까지 최대 4초 동안 조회한 뒤 현재 상태를 출력 |
 | `toss-connector audio` / `audio levels` | 덱의 음량 믹서에 보일 출력 장치와 앱 목록 출력 / 이어서 레벨을 계속 출력(Ctrl+C로 종료). 오디오 서버 연결을 확인할 때 쓴다 |
+| `toss-connector tts inspect <모델 폴더>` | 어시스턴트 음성 모델 폴더의 각 ONNX 그래프의 입력과 출력을 출력한다(모델 형식을 확인할 때 쓴다) |
+| `toss-connector tts say <모델 폴더> <문장> [--cpu] [--speaker 이름] [--language 언어] [--out 파일.wav]` | 한 문장을 두 번 합성해 걸린 시간(불러오기, 첫 소리, 실시간 대비)을 출력하고, 두 번째 소리를 `--out` 파일에 WAV로 저장하거나 없으면 스피커로 재생한다. `--cpu`면 GPU를 쓰지 않는다. 실행 중인 커넥터와 따로 모델을 불러온다 |
 | `toss-connector managed` | 관리형 설정(NixOS 모듈의 `config`) 조회: strict 여부, 고정된 권한과 명령 |
 | `toss-connector managed check <파일>` | 관리형 설정 파일을 검증하고 정리한 결과를 출력(모듈이 빌드 중에 사용. 오류가 있으면 실패) |
 | `toss-connector console` | 웹 콘솔을 브라우저로 열기(실행 중인 `toss-connector`가 서빙) |
@@ -625,7 +633,11 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 | `src/media/gsmtc.rs` | Windows 미디어 백엔드(GSMTC): 세션 선택, 재생 정보·타임라인·앨범 아트(임시 파일) 읽기, 재생 제어, 변경 이벤트 구독 |
 | `src/web.rs` | 웹페이지 열기(`web.open`): 주소 검증과 `xdg-open`(Windows는 `ShellExecuteW`) 실행 |
 | `src/audio.rs` | 음량 믹서 스레드(`Mixer`): 오디오 서버 연결·재연결, 세션의 요청 전달, 앱 묶기(`app_of`), 바뀐 레벨 고르기 |
-| `src/assistant.rs` | 어시스턴트 대화창: 어시스턴트 서버(`src/server/assistant`)에 대화창(`role: "console"`)으로 접속하는 스레드(끊기면 3초 뒤 다시 접속), 접속 설정 `assistant.json`, 웹 콘솔이 가져가는 대화 상태(롱 폴링) |
+| `src/assistant.rs` | 어시스턴트 대화창: 어시스턴트 서버(`src/server/assistant`)에 대화창(`role: "console"`)으로 접속하는 스레드(끊기면 3초 뒤 다시 접속), 접속 설정 `assistant.json`, 웹 콘솔이 가져가는 대화 상태(롱 폴링). 서버가 보낸 문장(`sentence`), 답의 시작(`reply_start`), 대화 초기화(`reset`)를 음성(`tts`)에 넘긴다 |
+| `src/tts/mod.rs` | 어시스턴트 음성: 설정 `tts.json`, 문장 대기열, 합성 스레드(모델 불러오기와 다시 불러오기), 웹 콘솔용 상태, CLI `toss-connector tts …` |
+| `src/tts/qwen3.rs` | Qwen3-TTS(12Hz) ONNX 추론: 토크나이저 구성, talker 입력 배치, 프레임마다의 샘플링과 코드 예측, 보코더 조각 풀기, 장치(WebGPU, CPU) 고르기. 모델 형식과 합성 순서는 파일 머리 주석에 있다 |
+| `src/tts/onnx_patch.rs` | WebGPU가 지원하지 않는 연산 바꾸기: 코드 예측 그래프의 불 `Or`를 `Cast`→`Max`→`Cast`로 바꾼 모델을 메모리에서 만든다 |
+| `src/tts/out.rs` | 음성 재생 스레드: Linux PulseAudio(`libpulse-simple`), Windows WASAPI 공유 모드. 멈춤 요청 처리, 소리가 없을 때 출력 스트림 닫기 |
 | `src/audio/pulse.rs` | PulseAudio 연결(리눅스 전용): 장치·스트림·클라이언트 읽기, 피크 측정 스트림, 음량 액션 실행 |
 | `src/audio/wasapi.rs` | Core Audio 연결(Windows 전용): 재생 장치·앱 세션 폴링, 피크 미터, 음량·음소거, 기본 장치 변경(비공개 `IPolicyConfig`). 앱별 출력 장치 변경은 미지원 |
 | `console/` | 웹 콘솔의 프론트엔드(정적 파일 3개). 빌드 시 바이너리에 내장 |
@@ -679,7 +691,8 @@ nix build .#toss-connector -o dist/toss-connector && ./dist/toss-connector/bin/t
 - **권한과 명령은 사용자가 관리한다 — 모듈에서 고정하지 않는 한.** 기본적으로 각 사용자의 `~/.config/toss-connector`에 저장되며(4.9절) CLI나 웹 콘솔로 수정한다. 모듈에서 고정해 잠글 수도 있다(아래 "NixOS에서 권한·명령 고정"). 키, 페어링, 콘솔 토큰은 항상 사용자 소유다.
 - **입력 URL**: `git+file://…`은 git이 추적하는 파일만 가져간다(백업이나 빌드 결과물은 포함되지 않는다). `path:…`로 넣으면 디렉터리 전체가 Nix 스토어로 복사되므로 쓰지 않는다. **커밋이 없는 저장소는 잠글 수 없어서**(`flake.lock`에 기록할 리비전이 없다) 경고가 나오고 락 파일이 기록되지 않는다 — 커밋한 뒤에 사용한다.
 - 패키지는 이 저장소가 고정한 Rust 툴체인으로 빌드된다(사용하는 쪽의 nixpkgs와 무관하게 같은 결과물이 나온다). 빌드 도중 테스트를 실행한다. `x86_64-linux`와 `aarch64-linux`를 제공한다. `pkgs.toss-connector`로 쓰려면 `overlays.default`를 적용한다.
-- 관련 코드: `nix/toss-connector.nix`(패키지), `nix/nixos-module.nix`(모듈), `nix/module-check.nix`(모듈 검사), `flake.nix`(출력). `nix flake check`가 이 검사를 실행한다: 모듈을 활성화한 NixOS를 평가해 생성되는 서비스 유닛 구조(실행 파일, PATH, 타깃, 재시작 규칙, 시스템 사용자 제외, 인자가 원문 그대로 기록되는지)를 검증한다.
+- **어시스턴트 음성의 ONNX Runtime**: `ort` 크레이트(2.0.0-rc.15, ONNX Runtime 1.31)는 빌드 중에 pyke의 사전 빌드를 내려받는데, Nix 빌드에는 네트워크가 없다. 그래서 `nix/onnxruntime-prebuilt.nix`가 같은 파일을 해시로 고정해 받아 두고, 빌드할 때 `ort-sys`의 내려받기 캐시 자리(`$XDG_CACHE_HOME/dfbin/<대상>/<해시>/`)에 넣는다. ONNX Runtime은 정적으로 링크한다. `x86_64-linux`는 WebGPU가 들어간 사전 빌드를 쓰고, 함께 오는 Dawn 라이브러리(`libwebgpu_dawn.so`)를 패키지의 `lib/`에 설치해 실행 파일의 runpath로 찾게 한다. Dawn은 Vulkan 로더를 실행 중에 직접 여는데, 이때는 실행 파일의 runpath를 쓰지 않으므로 `libvulkan.so.1`을 Dawn 라이브러리의 의존성으로 적어(`patchelf --add-needed`) 함께 올라오게 한다. GPU 드라이버는 Vulkan 로더가 NixOS의 `/run/opengl-driver`에서 찾는다. `aarch64-linux`는 WebGPU 사전 빌드가 없어 cargo 기능 `gpu`를 끄고(`--no-default-features`) CPU로만 합성한다. `ort`의 TLS는 `tls-native`를 쓴다(`rustls`를 쓰면 함께 오는 `aws-lc`가 Nix 빌드 환경에서 빌드되지 않았다). `ort` 버전을 바꾸면 `nix/onnxruntime-prebuilt.nix`의 주소와 해시도 바꾼다(`ort-sys`의 `build/download/dist.tsv`).
+- 관련 코드: `nix/toss-connector.nix`(패키지), `nix/onnxruntime-prebuilt.nix`(ONNX Runtime 사전 빌드), `nix/nixos-module.nix`(모듈), `nix/module-check.nix`(모듈 검사), `flake.nix`(출력). `nix flake check`가 이 검사를 실행한다: 모듈을 활성화한 NixOS를 평가해 생성되는 서비스 유닛 구조(실행 파일, PATH, 타깃, 재시작 규칙, 시스템 사용자 제외, 인자가 원문 그대로 기록되는지)를 검증한다.
 
 ### NixOS에서 권한·명령 고정 (`programs.toss-connector.config`)
 
@@ -725,7 +738,7 @@ programs.toss-connector = {
 
 ### 웹 콘솔
 
-CLI 기능을 브라우저에서 제공한다: 덱별 권한 토글, 명령 등록·수정·삭제 및 테스트 실행, 페어링(코드 확인), 절전·웨이크업, 실행할 때 덱 깨우기 설정, 외부 연동(Discord 키 저장·연결·확인·삭제. 4.15절), 어시스턴트 대화창(아래 "어시스턴트 대화창"). 실행 중인 `toss-connector` 프로세스 내부에서 서빙되므로 별도 프로세스가 필요 없다.
+CLI 기능을 브라우저에서 제공한다: 덱별 권한 토글, 명령 등록·수정·삭제 및 테스트 실행, 페어링(코드 확인), 절전·웨이크업, 실행할 때 덱 깨우기 설정, 외부 연동(Discord 키 저장·연결·확인·삭제. 4.15절), 어시스턴트 대화창(아래 "어시스턴트 대화창")과 음성 설정(아래 "어시스턴트 음성"). 실행 중인 `toss-connector` 프로세스 내부에서 서빙되므로 별도 프로세스가 필요 없다.
 
 ```bash
 toss-connector                 # 실행해 두면 콘솔도 함께 기동 (http://127.0.0.1:7880/)
@@ -759,7 +772,7 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 
 | API | 동작 |
 |---|---|
-| `GET /api/state` | 전체 상태 스냅샷: 호스트 정보, 이 PC의 동작 설정(`settings`), 권한 테이블, 덱 목록(연결 상태, 권한), 명령 목록, 페어링 진행 상태, 허용 Origin 목록, Discord 동작 목록(`discord_actions`)과 상주 연결 상태(`discord_live`) |
+| `GET /api/state` | 전체 상태 스냅샷: 호스트 정보, 이 PC의 동작 설정(`settings`), 권한 테이블, 덱 목록(연결 상태, 권한), 명령 목록, 페어링 진행 상태, 허용 Origin 목록, Discord 동작 목록(`discord_actions`)과 상주 연결 상태(`discord_live`), 어시스턴트 음성 상태(`tts`) |
 | `POST /api/decks/<키>/perms` | `{"id": "command.run", "on": true}`. `on`이 `null`이면 기본값으로 복원 |
 | `POST /api/decks/<키>/forget`, `sleep`, `wake` | 페어링 삭제, 절전 진입, 깨우기(덱이 깨어났다고 답할 때까지 최대 4초 대기) |
 | `POST /api/settings` | `{"wake_on_start": false}`. 이 PC의 동작 설정 변경(실행할 때 덱 깨우기. `settings.json`에 저장) |
@@ -770,11 +783,14 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 | `POST /api/discord/link`, `check`, `clear` | Discord 연결(승인), 확인 시작, 결과 지우기. 진행 상태는 `/api/state`의 `discord`(`phase`: `deck`, `discord`, `done`, `failed`) |
 | `POST /api/spotify/link`, `clear` | Spotify 로그인 시작(`{"url"}`: 브라우저로 열 승인 주소), 결과 지우기. 진행 상태는 `/api/state`의 `spotify`(`phase`: `browser`, `deck`, `done`, `failed`), 콜백 주소는 `spotify_callback` |
 | `GET /spotify/callback` | Spotify 로그인 뒤 브라우저가 돌아오는 주소. 토큰 대신 일회용 `state`로 확인하고 결과를 HTML로 보여 준다 |
-| `GET /api/assistant[?since=<버전>]` | 어시스턴트 대화창 상태(`src/assistant.rs`): `version`, 서버 주소(`server`), 설정 여부(`configured`), 연결 여부(`connected`), 마지막 오류(`error`), 서버의 LLM 설정(`llm`: 서버가 보낸 그대로. 프로바이더, 모델, 생각 깊이와 고를 수 있는 목록), 서버가 기억한 사실 수(`memory`), 서버의 추가 프롬프트(`custom_prompt`), 서버가 설정 변경이나 오류를 알려 온 횟수(`settled`. 설정 요청의 결과가 왔는지 보는 기준), 최근 대화(`messages`), 만들고 있는 답(`reply`), 접속 정보의 출처(`source`: `manual` 직접 넣은 설정, `deck` 덱에서 받은 정보, 빈 문자열은 없음), 덱에서 받은 정보(`deck`: 덱 이름 `name`과 서버 주소 `server`, 없으면 null), 직접 넣은 서버 주소(`manual_server`). 토큰은 돌려주지 않는다. `since`가 지금 `version`과 같으면 상태가 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링) |
+| `GET /api/assistant[?since=<버전>]` | 어시스턴트 대화창 상태(`src/assistant.rs`): `version`, 서버 주소(`server`), 설정 여부(`configured`), 연결 여부(`connected`), 마지막 오류(`error`), 서버의 LLM 설정(`llm`: 서버가 보낸 그대로. 프로바이더, 모델, 생각 깊이와 고를 수 있는 목록), 서버가 기억한 사실 수(`memory`), 서버의 추가 프롬프트(`custom_prompt`), 서버의 음성 언어(`speech`: `same`, `korean`, `japanese`, `english`. 서버에서 받기 전에는 빈 문자열), 서버가 설정 변경이나 오류를 알려 온 횟수(`settled`. 설정 요청의 결과가 왔는지 보는 기준), 최근 대화(`messages`), 만들고 있는 답(`reply`), 접속 정보의 출처(`source`: `manual` 직접 넣은 설정, `deck` 덱에서 받은 정보, 빈 문자열은 없음), 덱에서 받은 정보(`deck`: 덱 이름 `name`과 서버 주소 `server`, 없으면 null), 직접 넣은 서버 주소(`manual_server`). 토큰은 돌려주지 않는다. `since`가 지금 `version`과 같으면 상태가 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링) |
 | `POST /api/assistant/say`, `reset`, `forget` | 어시스턴트에게 말하기(`{"text": "..."}`, 최대 4000자. 답은 위 상태로 돌아온다), 대화를 처음부터 다시 시작(서버의 기록과 모든 프로바이더의 LLM 세션도 지운다. 기억은 남는다), 서버가 기억한 사실을 모두 지우기(대화 맥락은 남는다). 서버에 연결되어 있지 않으면 409 |
 | `POST /api/assistant/config` | `{"server": "ws://<서버>:7881", "token": "..."}`. 어시스턴트 서버 접속 설정을 `assistant.json`에 저장하고 다시 접속한다. 토큰이 비어 있으면 저장된 토큰을 유지한다. 서버 주소가 비어 있으면 저장된 토큰도 지워 덱에서 받은 정보로 돌아간다. `ws://`가 아닌 주소는 400 |
 | `POST /api/assistant/prompt` | `{"text": "..."}`. 서버의 추가 프롬프트(최대 8000자)를 바꾼다. 빈 문자열이면 지운다. `text`가 없으면 400, 8000자를 넘거나 서버에 연결되어 있지 않으면 409. 서버에 전달만 하며 바뀐 값은 위 상태의 `custom_prompt`로 돌아온다 |
 | `POST /api/assistant/llm` | `{"provider": "agy", "model": "..", "effort": "low"}`. 서버가 쓸 프로바이더, 모델, 생각 깊이를 바꾼다(빈 값은 서버의 지금 값 유지). 서버가 알려 준 선택지(`llm.providers`)에 없는 프로바이더나 그 프로바이더가 받지 않는 생각 깊이, 공백이 든 모델 이름은 409. 모델은 목록에 없는 이름도 받는다. 바뀐 값이나 서버의 오류는 위 상태의 `llm`과 `error`로 돌아온다 |
+| `POST /api/assistant/speech` | `{"language": "same"\|"korean"\|"japanese"\|"english"}`. 서버의 음성 언어를 바꾼다(`same`은 답의 글 그대로 읽기, 언어를 고르면 그 언어로 옮긴 말 읽기). 이 넷이 아닌 값이나 서버에 연결되어 있지 않으면 409. 서버에 전달만 하며 바뀐 값은 위 상태의 `speech`로 돌아온다 |
+| `POST /api/tts/config` | `{"enabled", "model", "speaker", "language", "device", "volume"}` 중 바꿀 값만 보낸다. 어시스턴트 음성 설정을 `tts.json`에 저장한다. 형식이 틀린 값(`device`가 `gpu`나 `cpu`가 아님, `volume`이 0~100 밖), 모델 폴더 없이 켜기, 필요한 파일이 없는 모델 폴더로 켜기는 400. 상태는 `/api/state`의 `tts`(아래 "어시스턴트 음성") |
+| `POST /api/tts/test`, `stop` | 지금 설정으로 시험 재생(`{"text": "..."}`, 최대 300자. 읽고 있던 답은 멈춘다. 모델이 준비되지 않았으면 409), 읽고 있는 것을 멈추고 남은 문장을 버리기 |
 
 실패 시 `{"error": "사유"}`와 함께 4xx/5xx 상태 코드를 반환한다: 토큰 불일치 401, Host/Origin 검증 실패 403, 대상 덱/명령 없음 404, 요청 형식 오류 400, Nix 관리형 설정 충돌과 어시스턴트 서버 미연결 409, 파일 I/O 또는 커맨드 실행 실패 500. `set`은 커맨드 실행이 실패로 끝나도 500을 반환한다. 정본은 `src/app/host/src/console.rs` 상단 주석에 있다.
 
@@ -782,7 +798,7 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 
 ### 어시스턴트 대화창
 
-웹 콘솔의 "어시스턴트" 칸에서 어시스턴트와 글로 대화한다. 대화(LLM 호출, 대화 기록, 캐릭터 설정)는 어시스턴트 서버(`toss-assistant`, `src/server/assistant`)가 맡고, 커넥터는 대화창을 보여 준다. 음성 합성(TTS)과 재생도 커넥터가 맡을 예정이다. 서버 쪽 설정과 프로토콜은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"에 있다.
+웹 콘솔의 "어시스턴트" 칸에서 어시스턴트와 글로 대화한다. 대화(LLM 호출, 대화 기록, 캐릭터 설정)는 어시스턴트 서버(`toss-assistant`, `src/server/assistant`)가 맡고, 커넥터는 대화창을 보여 준다. 서버가 보내는 문장은 커넥터가 이 PC에서 음성으로 합성해 재생한다(아래 "어시스턴트 음성"). 서버 쪽 설정과 프로토콜은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"에 있다.
 
 - **연결 방향과 보호**: 덱과의 연결과 달리 커넥터가 서버에 WebSocket으로 접속하고(`role: "console"`), 페어링과 암호화 없이 공유 토큰으로만 접속을 거른다. 지금은 평문 `ws://`만 지원한다. 덱과의 연결이 없어도 동작한다.
 - **덱에서 받는 접속 정보**: 페어링된 덱은 연결 직후 자기 어시스턴트 서버 설정(`/etc/tossfront/assistant.json`의 주소와 토큰)을 `assistant` 메시지로 보낸다(4.6절). 커넥터는 직접 넣은 설정이 없으면 이 정보로 대화창을 연결하므로, 덱에 설정이 있으면 PC에서는 아무것도 넣지 않아도 된다. 덱에서 받은 토큰은 파일에 쓰지 않고 메모리에만 둔다. 그래서 커넥터를 다시 띄우면 덱에 다시 붙을 때까지 대화창이 연결되지 않는다. 같은 정보를 다시 받으면 무시하고, 여러 덱이 서로 다른 정보를 주면 마지막에 받은 것을 쓴다. 페어링되지 않은 커넥터는 이 정보를 받지 못한다. 덱의 정보를 받는 데 커넥터 쪽 권한(4.5절)은 필요 없다.
@@ -791,10 +807,76 @@ toss-connector console         # 브라우저로 열기 (토큰 자동 첨부)
 - **표시**: 위에 상태등과 상태 글이 있다. 연결되면 "연결됨"과 서버 주소, 서버의 LLM 프로바이더, 모델, 생각 깊이, 서버가 기억한 사실 수(예: "기억 3개")를 보여 주고(LLM 설정은 서버가 `llm`을 보내면 바로 바뀐다), 끊겼으면 "연결 안 됨"과 마지막 오류를 보여 준다. 틀린 토큰이면 "토큰이 맞지 않습니다"가 뜬다. 설정이 없으면 접속 설정 칸을 바로 연다. 서버가 보낸 오류(설정 요청의 오류 포함)는 다음 답이 시작될 때 지운다. 대화 기록은 새 줄만 덧붙이고 만들고 있는 답은 글자가 올 때마다 다시 쓴다. 맨 아래를 보고 있을 때만 자동으로 내려간다.
 - **입력**: Enter로 보내고 Shift+Enter로 줄을 바꾼다(입력기가 글자를 조합하는 중의 Enter는 보내지 않는다). 답을 만드는 동안과 연결되지 않은 동안에는 보내기, "대화 초기화", "기억 지우기"를 막는다. "대화 초기화"는 확인을 받은 뒤 서버의 대화 기록과 모든 프로바이더의 LLM 세션을 지운다. 어시스턴트가 기억한 사실은 남는다는 것도 확인 창에 적혀 있다.
 - **기억 지우기**: 어시스턴트가 대화에서 기억해 둔 사실(이름, 취향 등)을 확인을 받은 뒤 모두 지운다(`POST /api/assistant/forget`). 대화 기록과 대화 맥락은 남는다. 기억한 사실이 없으면 버튼을 막는다. 무엇을 기억하는지와 기억의 동작은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"의 "맥락과 기억"에 있다. 기억 하나하나를 보거나 고치는 화면은 아직 없다.
-- **어시스턴트 설정**: "어시스턴트 설정" 버튼이 여는 칸에서 아래 두 가지를 바꾼다. 둘 다 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 적용되며, 웹 콘솔은 서버에 요청을 전달하고 서버가 알려 준 지금 값을 보여 준다. 칸에는 서버의 지금 값을 채워 두고, 사용자가 고치지 않은 칸만 서버 값이 바뀔 때 따라 바꾼다(고치는 중인 칸은 다른 대화창이 값을 바꿔도 덮어쓰지 않는다). "적용"이나 "저장"을 누르면 서버의 답(바뀐 값이나 오류. 상태의 `settled`가 바뀐다)이 올 때까지 칸을 잠근다. 오류는 상태 글에 나오고 고친 값은 칸에 남는다.
+- **어시스턴트 설정**: "어시스턴트 설정" 버튼이 여는 칸에서 아래 세 가지(LLM 설정, 음성 언어, 추가 프롬프트)를 바꾼다. 셋 다 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 적용되며, 웹 콘솔은 서버에 요청을 전달하고 서버가 알려 준 지금 값을 보여 준다. 칸에는 서버의 지금 값을 채워 두고, 사용자가 고치지 않은 칸만 서버 값이 바뀔 때 따라 바꾼다(고치는 중인 칸은 다른 대화창이 값을 바꿔도 덮어쓰지 않는다). "적용"이나 "저장"을 누르면 서버의 답(바뀐 값이나 오류. 상태의 `settled`가 바뀐다)이 올 때까지 칸을 잠근다. 오류는 상태 글에 나오고 고친 값은 칸에 남는다.
 - **추가 프롬프트**: 캐릭터 설정, 말투, 호칭 같은 사용자 프롬프트는 서버에 하나 저장되어 모든 대화창과 대화에 적용된다(`POST /api/assistant/prompt` → 서버의 `custom_prompt` 요청). 큰 입력 칸 아래에 글자 수(최대 8000자)와 저장하지 않은 변경이 있는지가 나오고, 고치는 동안 다른 곳에서 서버 값이 바뀌면 그렇다고 알린다. "되돌리기"는 서버의 지금 값을 다시 불러온다. 서버 값과 같으면 "저장"을 막는다. 동작은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"의 "추가 프롬프트"에 있다.
 - **LLM 설정**: 쓸 프로바이더(Claude Code, Antigravity CLI), 모델, 생각 깊이도 커넥터가 아니라 서버에 저장되는 설정이며, 모든 대화창에 적용된다(서버의 `llm_config` 요청). 서버는 바뀔 때마다 지금 설정과 고를 수 있는 프로바이더·모델·생각 깊이 목록(`llm`)을 보낸다. 웹 콘솔은 이 목록으로 프로바이더, 모델, 생각 깊이 선택 칸을 채우고, "적용"으로 바꾼다(`POST /api/assistant/llm`). 프로바이더를 바꾸면 모델과 생각 깊이 칸이 그 프로바이더의 목록으로 바뀌며, 지금 쓰지 않는 프로바이더의 모델은 "서버에 남은 값"(그 프로바이더가 전에 쓰던 모델, 처음이면 기본 모델)을 고를 수 있다. 서버가 프로세스를 다시 띄우는 동안 "적용하는 중입니다..."가 나온다. 동작은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"의 "LLM 설정"에 있다.
+- **음성 언어**: 목소리로 읽을 언어도 서버에 저장되는 설정이며, 모든 대화창에 적용된다(서버의 `speech_language` 요청). 선택 칸의 항목은 "답과 같은 언어"(`same`), "항상 한국어", "항상 일본어", "항상 영어"다. 언어를 고르면 화면의 글(대화창, 덱 자막)은 답의 언어 그대로 두고, 서버가 그 언어로 옮긴 문장을 보내 이 PC의 음성이 그것을 읽는다. 칸을 바꾸면 "적용" 없이 바로 요청을 보내고(`POST /api/assistant/speech`), 서버의 답이 올 때까지 칸을 잠근다. 보내면 "음성 언어를 바꿨습니다. 다음 답부터 적용됩니다."가 뜬다. 서버에 연결되지 않은 동안에는 칸을 막는다. 일본어로만 학습한 목소리처럼 한 언어의 목소리를 쓸 때 그 언어를 고른다. 이때 아래 "음성 설정"의 언어는 "자동"(학습한 목소리)이나 그 언어로 둔다. 덱은 읽는 번역을 자막 아래에 작게 보여 줄 수 있다(덱 설정의 `Voice translation`). 동작은 [03-userland-guide.md](03-userland-guide.md) 3.16절 "어시스턴트 대화"의 "음성 언어"에 있다.
 - **갱신 방식**: 다른 칸처럼 1.5초마다 폴링하지 않고 `GET /api/assistant?since=<버전>` 롱 폴링으로 가져와, 답의 글자 조각이 오는 대로 화면에 반영한다.
+
+### 어시스턴트 음성
+
+어시스턴트의 답을 이 PC에서 목소리로 읽는다(어시스턴트 대화의 2단계). 어시스턴트 서버는 답을 문장으로 나눠 링크, 마크다운 기호, 이모지를 지운 읽을 문장(`sentence`)을 대화창에 보낸다. 커넥터의 `tts` 모듈(`src/app/host/src/tts/`)이 이 문장을 받아 Qwen3-TTS 모델로 이 PC에서 합성하고, PC의 기본 출력 장치로 재생한다. 서버에는 음성 모델이 필요 없다. 커넥터는 받은 문장을 그대로 읽으므로, 서버의 음성 언어(위 "어시스턴트 대화창"의 "음성 언어")를 고르면 그 언어로 옮긴 문장을 읽는다. 덱 모델의 입 모양 맞추기(3단계)는 아직 없다.
+
+- **동작 조건**: 음성 스레드는 웹 콘솔, 대화창과 함께 시작하므로 `--no-console`로 실행하면 음성도 없다. 음성이 꺼져 있는 동안 받은 문장은 버린다.
+- **읽는 순서**: 같은 답의 문장은 받은 차례로 읽는다. 새 답이 시작되면(`reply_start`의 `id`가 바뀌면) 이전 답의 남은 문장을 버리고 재생 중인 소리를 멈춘다. 대화를 초기화해도(`reset`) 모두 멈춘다.
+
+**모델 폴더**: Qwen3-TTS 12Hz 모델을 NeuralCodecs/OnnxTools의 내보내기 형식(`export_qwen3.py`가 만드는 형식)으로 받는다. 모델은 저장소에 넣지 않으며 사용자가 준비한다. 폴더에는 다음 파일이 있어야 한다.
+
+| 파일 | 내용 |
+|---|---|
+| `config.json` | 모델 설정(특수 토큰 번호, 화자 목록 `talker_config.spk_id`, 언어 목록 `codec_language_id`, 크기) |
+| `vocab.json`, `merges.txt` | 토크나이저. 커넥터가 이 둘로 Qwen2 BPE 토크나이저(낱말 나누기 정규식과 바이트 단위 처리)를 직접 구성한다. 같은 폴더의 `tokenizer.json`은 쓰지 않는다 |
+| `text_embed.onnx`, `codec_embed.onnx` | 텍스트 임베딩, 코덱 토큰 임베딩 |
+| `talker.onnx`(와 `talker.onnx.data`) | 말하는 언어 모델(Qwen3) |
+| `code_predictor.onnx` | 한 프레임의 나머지 코드북 15개를 고르는 그래프 |
+| `vocoder.onnx` | 코드를 24kHz 소리로 바꾸는 보코더. 모델 폴더에 있거나, 모델 폴더 또는 그 위 두 단계 폴더 안의 `codec/`에 있어도 된다 |
+
+- **공개 모델로 시험하기**: Hugging Face의 `NeuralCodecs/Qwen3-TTS-12Hz-0.6B-CustomVoice-ONNX`에서 `cpu_fp32` 폴더(약 3.6GB)를, `NeuralCodecs/Qwen3-TTS-12Hz-Codec-ONNX`에서 `vocoder.onnx`(437MB)를 받아 위 배치로 둔다. 시험에서는 git에서 제외된 `local/models/`에 받아 썼다. 이 모델의 내장 화자에는 한국어 화자 `sohee`와 일본어 화자 `ono_anna` 등이 있다.
+- **사용자의 목소리**: 공식 Qwen3-TTS 저장소의 미세 조정 스크립트(`finetuning/sft_12hz.py`)로 학습한다. 결과는 새 화자 번호(`spk_id`)가 더해진 CustomVoice 모델과 같은 구조이므로, OnnxTools(`https://github.com/DillionLowry/OnnxTools`의 `Qwen3` 폴더)의 `export_qwen3.py --model <체크포인트 폴더> --variant cpu_fp32`로 내보내 그대로 쓴다. 주의할 점이 셋 있다. 공식 미세 조정 스크립트는 0.6B 모델에서 `text_projection`이 없다는 오류로 멈춘다(공식 저장소 이슈 #120, #174, #198. 고치는 PR이 올라와 있다). 학습한 목소리는 언어를 "자동"(`auto`)으로 두고 쓴다(스크립트가 그 머리 형태로만 학습하기 때문이다). fp16 변형은 계산 중간값이 넘친다는 보고가 있어 권하지 않으며 fp32를 쓴다.
+- **학습한 목소리로 확인한 것** (2026-12-16): 사용자가 일본어 방송 녹음 두 개로 Qwen3-TTS 0.6B-Base를 미세 조정했다. 녹음에서 목소리를 분리하고 조각으로 나눈 뒤 받아쓰기와 화자 특징으로 걸러 586개를 남겼고(그중 10개는 시험용), 3에폭을 학습해 시험용 손실이 가장 낮은 1에폭 체크포인트를 OnnxTools의 `cpu_fp32`로 내보냈다. 녹음 준비부터 내보내기까지의 절차와 명령, 공식 스크립트에 필요한 수정은 git에서 제외된 `local/` 아래의 학습 안내 문서에 두었다(녹음과 모델은 저장소에 넣지 않는다). 커넥터의 CLI(`tts say`)가 git에서 제외된 `local/models/` 아래의 학습한 모델 폴더로 일본어와 한국어 문장을 GPU에서 합성했고, 문장 길이의 약 0.85~0.89배 시간이 걸렸으며 첫 소리까지 0.42~0.44초였다. 사용자가 직접 듣고 잘 들린다고 확인했다. 이 목소리는 일본어로만 학습했으므로, 답이 한국어여도 목소리는 일본어로 읽게 하려면 서버의 음성 언어를 "항상 일본어"로 둔다.
+
+**합성 과정** (자세한 것은 `src/tts/qwen3.rs` 머리 주석): 공식 `generate_custom_voice`의 비스트리밍 입력 배치를 따른다.
+
+1. 문장을 대화 형식(`<|im_start|>assistant\n{문장}<|im_end|>\n<|im_start|>assistant\n`)으로 감싸 토큰으로 바꾸고, 역할 머리, 코덱 머리(생각 토큰, 고른 언어, 화자), 문장 토큰을 talker 입력으로 배치한다.
+2. talker의 KV 캐시는 1024개 위치의 고정 크기 버퍼이고, 입력과 출력에 같은 버퍼를 묶어 제자리에서 고친다. 버퍼는 장치 메모리에 둔다.
+3. 프레임마다 첫 코드는 커넥터가 talker의 logits에서 고른다(온도 0.9, top-k 50, 반복 벌점 1.05, 2048 이상의 코드는 끝 토큰만 허용, 처음 2프레임은 끝내지 않음). 끝 토큰이면 멈춘다. 나머지 코드 15개와 다음 talker 입력은 `code_predictor` 그래프가 낸다.
+4. 말이 끝나지 않고 이어지는 것을 막기 위해 프레임 수에 상한을 둔다. 공백이 아닌 글자 하나마다 0.4초를 잡고 2초를 더한 길이(최소 4초)이고, KV 버퍼 크기를 넘지 않는다.
+5. 보코더는 조각마다 소리를 낸다. 첫 조각은 6프레임으로 짧게 해 재생을 빨리 시작하고, 조각은 지금까지 낸 양만큼 커져 24프레임까지 간다. 보코더는 인과적이므로 조각마다 앞 25프레임을 문맥으로 붙여 풀고 문맥 부분의 소리는 버린다.
+
+**장치**:
+
+- 설정의 장치가 GPU(기본)면 ONNX Runtime 1.31의 WebGPU 실행 공급자를 쓴다. WebGPU는 Dawn을 거쳐 Linux에서는 Vulkan, Windows에서는 D3D12를 쓴다. WebGPU를 시작하지 못하면 CPU로 돌린다. 웹 콘솔의 상태 글에 실제로 쓰는 장치가 나온다.
+- ONNX Runtime 1.31의 WebGPU 실행 공급자에는 불 `Or` 연산이 없다. 그래서 커넥터가 모델을 불러올 때 `code_predictor.onnx`의 `Or` 노드 15개를 메모리에서 `Cast`→`Max`→`Cast`로 바꾼다(`src/tts/onnx_patch.rs`. 파일은 고치지 않는다). 바꾼 그래프가 같은 결과를 내는 것은 테스트로 확인했다.
+- 보코더는 장치 설정과 관계없이 늘 CPU에서 돌린다. WebGPU에서 돌린 보코더는 거의 들리지 않는 소리를 냈다(GPU로 돌린 모든 시험에서 RMS 약 28/32767. CPU 보코더는 정상적인 말소리를 냈다). 보코더는 자기 스레드에서 코드 생성과 나란히 돈다.
+- 측정(2026-12-15, AMD Ryzen 7 9700X와 Radeon RX 9070의 NixOS PC, 0.6B CustomVoice fp32): GPU로 코드를 만들고 CPU로 보코더를 돌리면 문장 길이의 약 0.87~0.9배 시간에 합성했고(실시간보다 빠름), 첫 소리까지 0.42~0.5초, 모델 불러오기는 미리 한 번 돌려 보는 시간까지 약 3~4.5초였다. 그때 프레임 하나에 talker 약 13~16ms, `code_predictor` 약 40~52ms가 걸렸다. CPU로만 돌리면 약 2.2~2.7배 시간이 걸려 실시간보다 느리다. 처음 GPU 측정은 다른 작업이 GPU를 쓰는 동안이라 훨씬 느렸고, GPU가 비어 있을 때는 `Or` 바꾸기만으로 달라지는 차이가 작았다.
+
+**재생** (`src/tts/out.rs`):
+
+- Linux는 PulseAudio(PipeWire의 pipewire-pulse 포함) 재생 스트림(`libpulse-simple`)을 쓴다. 스트림 이름은 "어시스턴트 음성", 클라이언트 이름은 `toss-connector`다. Windows는 WASAPI 공유 모드로 재생하며, 장치 형식으로의 변환은 Windows에 맡긴다(`AUTOCONVERTPCM`).
+- 소리가 4초 동안 없으면 출력 스트림을 닫는다. 말하지 않는 동안 음량 믹서에 스트림이 남지 않게 하기 위해서다.
+- 조각 사이가 끊기지 않게, 직전 문장의 합성 속도에 따라 재생을 시작하는 때를 정한다. 직전 문장이 문장 길이의 0.75배 시간 안에 만들어졌으면 첫 조각부터 바로 재생하고, 1.0배 안이면 소리를 2초 모은 뒤 재생하고, 그보다 느리면 문장을 다 만든 뒤 재생한다.
+
+**설정** (`tts.json`, 4.9절): 이 PC에만 적용된다. 어시스턴트 설정(프로바이더, 모델, 음성 언어, 추가 프롬프트)은 서버에 저장되지만, 목소리는 PC마다 장치와 모델 위치가 다르므로 PC에 둔다.
+
+| 키 | 기본값 | 의미 |
+|---|---|---|
+| `enabled` | `false` | 음성으로 읽기. 켜려면 모델 폴더에 필요한 파일이 있어야 한다 |
+| `model` | `""` | 모델 폴더(위 "모델 폴더") |
+| `speaker` | `""` | 화자 이름(`config.json`의 `talker_config.spk_id`에 있는 이름). 비어 있거나 없는 이름이면 첫 화자를 쓴다 |
+| `language` | `"auto"` | 언어. `auto`면 언어를 고르지 않는다. 학습한 목소리는 `auto`로 쓴다. 서버의 음성 언어로 한 언어만 읽게 할 때는 `auto`나 그 언어로 둔다 |
+| `device` | `"gpu"` | `gpu` 또는 `cpu`(보코더는 늘 CPU) |
+| `volume` | `80` | 음성 음량(0~100). 합성한 소리에 곱하는 값이며 PC의 출력 음량과는 별개다 |
+
+- 켜기, 모델 폴더, 장치가 바뀌면 합성 스레드가 모델을 다시 불러오고, 그동안 남은 문장과 재생 중인 소리는 버린다. 화자, 언어, 음량은 다시 불러오지 않고 다음 문장부터 적용된다.
+
+**음성 설정 화면**: 웹 콘솔 "어시스턴트" 머리의 "음성 설정" 버튼이 여는 칸이다. 상태는 `GET /api/state`의 `tts`(`settings`, `status`, `error`, `device`, `speakers`, `languages`, `speaking`, `queued`, `last`)로 가져온다.
+
+- "음성으로 읽기" 토글과 상태 글. 상태 글은 꺼져 있음, 모델을 불러오는 중, 준비됨(쓰는 장치 GPU 또는 CPU, 읽는 중인지, 마지막 문장의 길이와 첫 소리까지의 시간과 실시간 대비 속도), 오류 중 하나를 보여 준다.
+- 모델 폴더 입력 칸과 "폴더 적용" 버튼.
+- 화자(모델의 화자 목록), 언어("자동"과 모델의 언어 목록), 장치("GPU (Vulkan/D3D12)", "CPU") 선택 칸과 음량 슬라이더.
+- 시험 문장 입력 칸, "시험 재생"(`POST /api/tts/test`), "멈춤"(`POST /api/tts/stop`).
+
+**디버깅**: `toss-connector tts inspect`, `tts say`(4.10절의 명령어 표)로 실행 중인 커넥터와 따로 모델을 시험한다. 환경 변수 `TOSS_TTS_VERBOSE`가 있으면 ONNX Runtime의 자세한 로그를 낸다. `TOSS_TTS_CPU=talker,predictor`처럼 단계 이름을 주면 그 단계만 CPU로 돌린다.
 
 ### 참고 사항
 
@@ -898,7 +980,7 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 | 대상 | 명령어 및 검증 내용 |
 |---|---|
 | 프로토콜, 암호화 | `cd src/app/proto && nix develop -c cargo test` (메시지 직렬화, 양쪽 검증 코드 일치, 평문 미노출, 잘못된 키 길이 거부) |
-| 호스트 커넥터 | `cd src/app/host && nix develop -c cargo test` (권한 규칙, 원자적 저장·손상 파일 보호, 목 덱 연동 및 런타임 권한 변경, 미페어링 피어 무응답, 프로토콜 버전 불일치, 페어링 흐름, 명령·스위치·노브, 손상 명령 파일 검증, 리소스, 느린 플레이어 환경 ping 유지, NixOS 관리형 설정, 웹 콘솔 API·보안 검증, CLI 인자 파싱) |
+| 호스트 커넥터 | `cd src/app/host && nix develop -c cargo test` (권한 규칙, 원자적 저장·손상 파일 보호, 목 덱 연동 및 런타임 권한 변경, 미페어링 피어 무응답, 프로토콜 버전 불일치, 페어링 흐름, 명령·스위치·노브, 손상 명령 파일 검증, 리소스, 느린 플레이어 환경 ping 유지, NixOS 관리형 설정, 웹 콘솔 API·보안 검증, CLI 인자 파싱, 어시스턴트 음성의 top-k 샘플링·프레임 상한·`Or` 바꾸기가 같은 결과를 내는지(ONNX Runtime 세션으로 확인)·깨진 모델 입력 무시·설정 합치기와 검증·다시 불러오기 규칙). 토크나이저 시험은 `TOSS_TTS_MODEL`이 `tokenizer.json`이 있는 모델 폴더를 가리킬 때만 돌며, 직접 구성한 토크나이저가 그 파일과 같은 결과를 내는지 본다 |
 | 리소스 측정 | `cd src/app/meter && nix develop -c cargo test` (현재 PC 실측 검증). `cargo run --example show`로 인식 항목 확인 |
 | 덱 데몬 | `cd src/app/tossd && nix develop -c cargo test` (목 호스트 연동 및 페어링 전체 흐름, 미등록 키 거부 및 `hello` 처리, 버전 불일치 호스트, UI 검증 코드 불일치 수락 거부, `paired` 직후 연결 종료 처리, 상태·액션 송수신, 타 호스트 응답 격리, 리소스 및 구독) |
 | NixOS 모듈 | `nix flake check` (모듈 활성화 NixOS 평가 결과 서비스 유닛 구조 및 `config` 생성 JSON 검증) |
@@ -912,7 +994,7 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 |---|---|---|
 | 연결 경로 | USB, 이더넷, Wi-Fi. 단절 시 다른 IP로 순회 재접속(수 초 소요) | 다중 경로 동시 연결 유지 및 즉시 페일오버. LAN 내 덱 자동 탐색 |
 | 보안 | 공개키 상호 인증, 전 구간 암호화, 페어링 피어만 수락. PC가 덱별로 허용 권한 제어 | — |
-| PC 설정 UI | 브라우저 기반 웹 콘솔(권한, 명령, 페어링, 절전과 깨우기, 실행할 때 덱 깨우기, 어시스턴트 대화창). `toss-connector`가 로컬 전용으로 서빙하며 외부 페이지는 Origin 허용 목록으로 제한 | 실제 HTTPS 호스팅 페이지 연동 검증(브라우저별 동작 차이 가능, 아래 "미검증 항목" 참고), 덱 IP 자동 탐색. 콘솔 토큰 전달 개선: 현재 `toss-connector console`이 토큰 포함 URL을 `xdg-open` 인자로 넘기므로 그동안 같은 PC의 다른 사용자가 프로세스 목록에서 볼 수 있음(일회용 코드 교환 방식 검토). 콘솔에서 설정한 명령 값을 연결된 덱에 즉시 푸시(`--state`가 없는 명령은 콘솔/CLI로 값을 바꿔도 덱에 전달 안 됨) |
+| PC 설정 UI | 브라우저 기반 웹 콘솔(권한, 명령, 페어링, 절전과 깨우기, 실행할 때 덱 깨우기, 어시스턴트 대화창과 음성 설정). `toss-connector`가 로컬 전용으로 서빙하며 외부 페이지는 Origin 허용 목록으로 제한 | 실제 HTTPS 호스팅 페이지 연동 검증(브라우저별 동작 차이 가능, 아래 "미검증 항목" 참고), 덱 IP 자동 탐색. 콘솔 토큰 전달 개선: 현재 `toss-connector console`이 토큰 포함 URL을 `xdg-open` 인자로 넘기므로 그동안 같은 PC의 다른 사용자가 프로세스 목록에서 볼 수 있음(일회용 코드 교환 방식 검토). 콘솔에서 설정한 명령 값을 연결된 덱에 즉시 푸시(`--state`가 없는 명령은 콘솔/CLI로 값을 바꿔도 덱에 전달 안 됨) |
 | 다중 호스트 | 덱은 여러 호스트와 페어링·동시 연결 가능. 위젯별로 대상 호스트 지정(추가 시 선택, 미지정 시 연결된 첫 호스트) | 위젯 추가 후 대상 호스트 변경 UI. 실제 다중 호스트 동시 접속 실기기 테스트 |
 | 다중 덱 | 호스트는 여러 덱과 페어링 가능하나 한 번에 1대만 연결 | 다중 덱 동시 연결 |
 | 지원 OS | 리눅스(MPRIS, PulseAudio), Windows(GSMTC, Core Audio) | macOS. Windows 자동 실행과 트레이, 앱별 출력 장치 변경, 온도 측정 |
@@ -924,6 +1006,7 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 | 자동 실행 | NixOS 모듈(`programs.toss-connector.enable`)이 systemd 사용자 서비스로 등록해 로그인 시 자동 실행 | 타 리눅스 배포판(유닛 파일 수동 배치), Windows, macOS |
 | 절전 | 화면과 터치만 끄고 호스트 연결은 유지. 덱 설정, 덱의 전원 버튼, `toss-connector sleep`으로 진입하고 전원 버튼이나 `toss-connector wake`로 깨운다. 연결된 PC가 없으면 30초 뒤 자동 절전, `toss-connector`가 실행될 때와 PC가 절전에서 돌아온 뒤 덱을 깨움 | 터치로 깨우기(절전 중에는 UI와 터치 칩이 꺼진다), 절전 중 소비 전력 측정, PC가 연결된 동안 화면을 만지지 않으면 화면만 끄기, Windows·macOS에서 PC의 절전 복귀 감지(지금은 리눅스만. 다른 OS에서는 프로세스가 시작될 때만 깨운다) |
 | 외부 연동 | 덱 금고에 Discord 앱 키를 보관하고, 덱이 토큰을 발급·갱신해 PC에 빌려줌(4.15절). Discord 마이크·헤드셋 음소거 명령(상태는 Discord 이벤트로 반영, 4.6절). Spotify 계정의 재생 정보와 제어를 덱이 직접 처리(로그인만 PC 브라우저, 4.15절) | 그 밖의 Discord 기능(입출력 음량, 음성 채널 등). 덱이 인터넷에 연결되지 않았을 때 PC를 거쳐 토큰 주소로 중계 |
+| 어시스턴트 음성 | 서버가 보낸 문장을 Qwen3-TTS(ONNX)로 PC에서 합성해 기본 출력 장치로 재생(4.10절 "어시스턴트 음성"). 코드 생성은 GPU(WebGPU: Linux Vulkan, Windows D3D12) 또는 CPU, 보코더는 늘 CPU. 재생은 Linux PulseAudio, Windows WASAPI. 사용자가 학습한 일본어 목소리로도 합성을 확인했다. 웹 콘솔의 "어시스턴트 설정"에서 서버의 음성 언어를 골라 화면의 글과 다른 언어로 읽게 할 수 있다 | 홈서버와 함께 실사용(음성 언어를 포함한 새 서버와 커넥터를 아직 올리지 않았다), 실제 LLM이 음성 언어 규칙(`[say: ...]`)을 따르는지 확인, Windows 빌드와 실행, 덱의 입 모양 맞추기(3단계), GPU에서 보코더 돌리기, 더 빠르게 하기(WebGPU 그래프 캡처 등), 문장 앞의 약 0.25~0.5초 무음 |
 | 블루투스 | 미지원 | 추후 검토 |
 
 **설계 확정 사항 (2026-11-17)**
@@ -957,6 +1040,8 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 | 웹 콘솔 | 브라우저로 열어 확인: 덱·권한·명령 목록 표시. 권한 토글 시 실행 중인 `toss-connector` 곧 반영("권한 변경됨"). 콘솔에서 명령 등록(잘못된 형식은 사유와 함께 거부) → 수정(ID 유지) → 삭제(확인 다이얼로그). 상태 조회가 현재 값 표시. 페어링: 미연결 주소는 사유 안내, 기페어링 덱은 기존 등록 안내. 보안 검증: 토큰 누락/오류 401, 미허용 Origin·위조 Host는 유효 토큰이어도 403, `127.0.0.1` 루프백 전용. **외부 호스팅 페이지**: 동일 정적 파일을 다른 포트에서 서빙해 테스트 — 허용 전에는 브라우저가 요청을 차단, `toss-connector console allow` 후 재시작 없이 연동 |
 | NixOS 모듈 | `nix build .#toss-connector`(단위 테스트 포함)와 `nix flake check` 모듈 검사 통과: 모듈 활성화 NixOS에서 `toss-connector.service`(사용자 서비스)가 기대한 `ExecStart`·PATH·타깃으로 생성되고 `autostart = false` 시 패키지만 설치. 타 flake에서 입력으로 참조한 평가도 통과. Nix 빌드 바이너리를 동일 서비스 조건(`systemd-run --user`, 동일 PATH)으로 실행 시 덱 연결·재생 정보 전송 동작, 등록한 명령이 홈 디렉터리에서 실행되고 `wpctl`·`xdg-open`을 PATH에서 탐색. 두 번째 인스턴스 실행 시 중복 실행 종료(코드 3) |
 | NixOS 관리형 설정 | `nix flake check`: 모듈 `config` 지정 시 검증 통과한 `/etc/toss-connector/managed.json` 생성(ID 자동 파생 및 명시 ID 유지), 잘못된 설정(미지원 권한, 상태 커맨드 없는 주기 지정) 시 빌드 실패. 실기기 연동: 해당 파일 지정 실행 시 `strict = false`에서 고정 권한 거부 불가, 고정 명령 삭제·중복 이름 등록 차단, 사용자 명령 4개 정상 동작. `strict = true`로 변경하자 **재시작 없이** 고정 명령 1개만 남고 나머지 명령 위젯 흐려짐. 콘솔에 잠긴 항목별 `Nix` 태그 및 토글·수정·삭제 잠금. 파일 제거 후 재실행 시 기존 상태 복원 |
+| 어시스턴트 음성 | 2026-12-15 Linux PC(Ryzen 7 9700X, Radeon RX 9070, NixOS)에서 공개 모델(0.6B CustomVoice fp32)로 확인: GPU(Vulkan)로 코드를 만들고 CPU로 보코더를 돌려 문장 길이의 약 0.87~0.9배 시간에 합성, 첫 소리까지 0.42~0.5초, 모델 불러오기 약 3~4.5초. CPU로만은 약 2.2~2.7배. 합성한 소리는 음량 분포로 확인했고(GPU 보코더의 거의 무음 출력도 이 방법으로 찾음), 사용자가 PC 스피커로 직접 듣고 한국어, 일본어, 영어 모두 자연스럽다고 확인했다. `nix build .#toss-connector`가 빌드 환경에서 성공하고 테스트 95개가 통과했으며, Nix로 빌드한 실행 파일이 환경 변수 없이 GPU로 합성했다. Windows 재생 코드(WASAPI)는 그 부분만 `x86_64-pc-windows-msvc` 대상으로 타입 검사를 통과했다. 2026-12-16에는 사용자가 일본어 녹음으로 학습한 목소리(0.6B-Base 미세 조정, fp32)로 일본어와 한국어 문장을 GPU에서 문장 길이의 약 0.85~0.89배 시간에 합성했고(첫 소리까지 0.42~0.44초), 사용자가 듣고 잘 들린다고 확인했다 |
+| 어시스턴트 음성 언어 | 2026-12-16 확인: 서버 쪽 동작(읽을 문장을 번역으로 바꾸기, `translation` 이벤트, 저장과 알림)은 PC에서 띄운 시험 서버와 가짜 LLM으로 확인했다([03-userland-guide.md](03-userland-guide.md) 3.16절 "음성 언어"). 커넥터는 테스트 96개가 통과했고, 새로 더한 테스트가 모르는 음성 언어를 거절하는 것, 아는 값을 `speech_language` 요청으로 보내는 것, 서버가 `speech`를 알려 준 뒤에야 상태의 `speech`가 바뀌는 것을 확인한다 |
 | 구조 정리 후 커넥터–덱 통합 | 새 이미지 플래싱한 덱에 Nix로 빌드한 커넥터를 사용자 서비스 조건으로 띄워 확인(2026-11-18): 재페어링 없이 연결(USB), 덱 버튼으로 PC 명령 실행, 스위치 토글로 PC 파일 변경 및 덱 인디케이터 연동, PC `toss-connector command set` 반영. 콘솔: UI 정상 로드 및 덱·권한·명령 표시, 상태 조회 동작, 무토큰 401. 구조 정리 전 커넥터도 새 덱에 정상 연결(프로토콜 불변) |
 
 **미검증 항목**:
@@ -978,6 +1063,8 @@ Windows 구현: 미디어는 GSMTC(`src/media/gsmtc.rs`), 음량 믹서는 Core 
 - `--state` 타임아웃 시 장시간 실행 하위 프로세스 그룹 종료(테스트의 `sleep`으로만 확인)
 - `toss-connector command set` 실패 시 종료 코드 1 반환(단위 테스트로만 확인. 잉여 인자 종료 코드 2는 실제 CLI로 확인)
 - Windows: Windows 11 PC와 USB로 페어링한 덱에서 미디어 플레이어, 리소스 미터, 음량 믹서, 웹페이지 버튼, Discord 마이크 음소거 스위치(덱 금고의 기존 Discord 연결 재사용)를 실제로 사용해 확인함. 장시간 사용, 앱별 출력 장치 변경(미지원), 여러 미디어 앱 사이의 세션 전환은 확인하지 않음
+- 어시스턴트 음성: 새 커넥터를 사용자의 PC에 배포해 홈서버의 어시스턴트 서버와 함께 쓰는 것, Windows에서의 빌드와 실행(커넥터 전체는 기존 의존성 `ring`을 Linux에서 Windows용으로 교차 컴파일할 수 없어 빌드하지 않았다). 학습한 목소리는 CLI의 짧은 시험 문장으로만 들어 보았고, 대화의 답을 읽게 해 보지는 않았다
+- 어시스턴트 음성 언어: 새 서버와 커넥터를 홈서버와 사용자의 PC에 올려 쓰는 것, 실제 LLM(Claude Code, agy)이 `[say: ...]`를 붙이는지, 그 번역의 자연스러움, 덱 자막 아래의 번역 줄(덱에는 구웠지만 화면에서 보지 않았다)은 확인하지 않았다
 - macOS 환경(컴파일 여부도 미확인, OS 구현 없음)
 
 ### 보안 및 운영 참고 사항

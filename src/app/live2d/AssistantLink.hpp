@@ -9,6 +9,7 @@
 //   connected  서버에 붙어 인증을 마쳤는지
 //   replying   서버가 답을 만들고 있는지
 //   text       마지막 답의 글(태그와 메모를 지운 것). 답을 만드는 동안 글자 조각이 오는 대로 늘어나며, 새 답이 시작되면 비운다
+//   translation  마지막 답의 음성 번역(서버의 음성 언어를 골랐을 때 목소리로 읽는 말). 문장마다 이어 붙으며, 새 답이 시작되면 비운다
 // 시그널
 //   emotion(emotion, gesture)  답에 감정·동작 태그가 나왔다(감정: neutral, happy, sad, angry, surprised, love, excited, gloomy, shy, thinking.
 //                              동작: nod, shake, tilt, bounce. 없으면 빈 문자열)
@@ -28,6 +29,7 @@ class AssistantLink : public QObject
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(bool replying READ replying NOTIFY replyingChanged)
     Q_PROPERTY(QString text READ text NOTIFY textChanged)
+    Q_PROPERTY(QString translation READ translation NOTIFY translationChanged)
 
 public:
     explicit AssistantLink(QObject *parent = nullptr);
@@ -39,12 +41,14 @@ public:
     bool connected() const { return m_connected; }
     bool replying() const { return m_replying; }
     QString text() const { return m_text; }
+    QString translation() const { return m_translation; }
 
 signals:
     void activeChanged();
     void connectedChanged();
     void replyingChanged();
     void textChanged();
+    void translationChanged();
     void emotion(const QString &emotion, const QString &gesture);
     void replyStarted();
     void replyEnded();
@@ -56,11 +60,13 @@ private:
     void setConnected(bool connected);
     void setReplying(bool replying);
     void setText(const QString &text);
+    void setTranslation(const QString &translation);
 
     bool m_active = false;
     bool m_connected = false;
     bool m_replying = false;
     QString m_text;
+    QString m_translation;
     QString m_server;
     QString m_token;
     QWebSocket m_socket;

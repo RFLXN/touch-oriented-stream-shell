@@ -45,7 +45,7 @@
 //!   POST   /api/spotify/clear              Spotify 로그인 결과 지우기
 //!   (금고 요청은 덱이 화면에서 허용 여부를 묻는 동안 최대 1분쯤 응답이 늦어질 수 있다. 연결된 덱의 금고 상태는 state.vault)
 //!   GET    /api/assistant[?since=<버전>]    어시스턴트 대화창 상태(`assistant.rs`): 접속 설정, 연결 여부, 최근 대화, 만들고 있는 답,
-//!                                          서버의 LLM 설정과 선택지(`llm`), 추가 프롬프트(`custom_prompt`), 기억한 사실 수(`memory`).
+//!                                          서버의 LLM 설정과 선택지(`llm`), 추가 프롬프트(`custom_prompt`), 음성 언어(`speech`), 기억한 사실 수(`memory`).
 //!                                          접속 정보의 출처(`source`: "manual" 직접 넣음, "deck" 덱에서 받음), 덱에서 받은 정보(`deck`: 덱 이름과 서버 주소),
 //!                                          직접 넣은 서버 주소(`manual_server`). 토큰은 돌려주지 않는다.
 //!                                          `since`가 지금 버전과 같으면 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링)
@@ -56,7 +56,12 @@
 //!                                          서버 주소가 비어 있으면 직접 넣은 설정을 지우고 페어링된 덱에서 받은 접속 정보를 쓴다
 //!   POST   /api/assistant/prompt           `{"text": "..."}` 서버의 추가 프롬프트(캐릭터 설정 등, 최대 8000자) 바꾸기. 빈 문자열이면 지운다
 //!   POST   /api/assistant/llm              `{"provider": "agy", "model": "..", "effort": "low"}` 서버가 쓸 프로바이더·모델·생각 깊이 바꾸기(빈 값은 유지)
+//!   POST   /api/assistant/speech           `{"language": "same"|"korean"|"japanese"|"english"}` 서버의 음성 언어 바꾸기("same"은 답의 글 그대로 읽기, 언어를 고르면 그 언어로 옮겨 읽기)
 //!   (어시스턴트 설정은 서버에 저장되어 모든 대화창과 덱에 적용된다. 요청은 서버에 전달만 하고, 바뀐 값이나 오류는 위 상태로 돌아온다)
+//!   POST   /api/tts/config                 `{"enabled", "model", "speaker", "language", "device", "volume"}` 어시스턴트 음성 설정(`tts`, 있는 값만 바꾼다).
+//!                                          켜려면 모델 폴더에 필요한 파일이 있어야 한다. 상태는 state.tts
+//!   POST   /api/tts/test                   `{"text": "..."}` 지금 설정으로 시험 재생(최대 300자)
+//!   POST   /api/tts/stop                   읽고 있는 것을 멈춘다
 //!
 //! 설정은 console.json에 저장한다: `{"port": 7880, "origins": ["https://..."]}`.
 
@@ -447,6 +452,18 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
     match (req.method.as_str(), parts.as_slice()) {
         ("GET", ["state"]) => Ok(state(&store, &cmds, ctx, cfg)),
 
+        ("POST", ["tts", action]) => {
+            let t = crate::tts::get().ok_or((409, "음성이 시작되지 않았습니다".to_string()))?;
+            let b = body()?;
+            match *action {
+                "config" => t.configure(&b).map_err(bad)?,
+                "test" => t.test(b["text"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
+                "stop" => t.stop(),
+                _ => return Err((404, "존재하지 않는 경로입니다".into())),
+            }
+            done()
+        }
+
         ("GET", ["assistant"]) => {
             let a = crate::assistant::get().ok_or((409, "어시스턴트 대화창이 시작되지 않았습니다".to_string()))?;
             let since = req.query.split('&').find_map(|kv| kv.strip_prefix("since=")).and_then(|v| v.parse().ok());
@@ -463,6 +480,7 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
                     let text = b["text"].as_str().ok_or(bad("text 값이 필요합니다"))?;
                     a.set_custom_prompt(text).map_err(|e| (409, e))?
                 }
+                "speech" => a.set_speech(b["language"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
                 "llm" => {
                     let field = |k: &str| b[k].as_str().unwrap_or_default().to_string();
                     a.set_llm(&field("provider"), &field("model"), &field("effort")).map_err(|e| (409, e))?
@@ -649,6 +667,7 @@ fn state(store: &Store, cmds: &Commands, ctx: &Ctx, cfg: &Config) -> Value {
         "vault": crate::vault::state().map(|(deck, services)| json!({ "deck": deck, "services": services })),
         "discord": ctx.discord.lock().unwrap().shown(),
         "spotify": ctx.spotify.lock().unwrap().shown(),
+        "tts": crate::tts::get().map(|t| t.snapshot()),
         "spotify_callback": crate::spotify::callback_uri(ctx.port),
         "discord_live": live,
         "discord_actions": crate::discord::ACTIONS.iter().map(|a| json!({ "id": a.id, "title": a.title, "kind": a.kind })).collect::<Vec<_>>(),

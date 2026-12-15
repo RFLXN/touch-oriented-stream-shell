@@ -64,6 +64,7 @@
 //   setMode(mode)                        화면 모드 저장(`"deck"`, `"assistant"`). 결과는 `device.mode`로 돌아온다
 //   setAssistantModel(name)              어시스턴트 모드의 Live2D 모델(폴더 이름) 저장. 결과는 `device.assistant_model`로 돌아온다
 //   setFaceTracking(on)                  어시스턴트 모드의 얼굴 추적(앞면 카메라) 켜기/끄기. 결과는 `device.face_tracking`으로 돌아온다
+//   setVoiceTranslation(on)              어시스턴트 자막 아래의 음성 번역 보이기/숨기기. 결과는 `device.voice_translation`으로 돌아온다
 //   setCameraLed(level, keep)            카메라 옆 LED 밝기(0~100%, 0이면 켜지 않음). `keep`이면 덱에 저장한다. 결과는 `device.camera_led`로 돌아온다
 //   cardLearn(on) / cardSave(card) / cardForget(id)
 //                                        카드 등록 대기 시작·중지 / 카드 저장(`{id,name,hint,host,command}`) / 삭제. 상태는 `cards`(데몬의 `cards/`)
@@ -99,7 +100,7 @@ Item {
     property var catalog: []
     property var results: ({})
     property var wifi: ({ available: false, phase: "idle", networks: [] })
-    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null, auto_sleep: true, mode: "", assistant_model: "", face_tracking: true, camera_led: 50 })
+    property var device: ({ brightness: 0, brightness_min: 0, brightness_max: 0, can_power: false, ssh: false, can_ssh: false, look: null, auto_sleep: true, mode: "", assistant_model: "", face_tracking: true, voice_translation: true, camera_led: 50 })
     property var hosts: []
     property var values: ({})
     property var meters: ({})
@@ -136,6 +137,7 @@ Item {
     function setMode(mode) { send({ type: "mode", mode: mode }) }
     function setAssistantModel(name) { send({ type: "assistant_model", name: name }) }
     function setFaceTracking(on) { send({ type: "face_tracking", on: !!on }) }
+    function setVoiceTranslation(on) { send({ type: "voice_translation", on: !!on }) }
     function setCameraLed(level, keep) { send({ type: "camera_led", level: Math.max(0, Math.min(100, Math.round(level))), keep: !!keep }) }
     function cardLearn(on) { send({ type: "card_learn", on: !!on }) }
     function cardSave(card) { send(Object.assign({ type: "card_save" }, card)) }

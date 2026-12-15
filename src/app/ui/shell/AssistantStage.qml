@@ -5,6 +5,7 @@
 //   searched  모델 폴더 목록을 다 읽었는지(다 읽었는데 `folder`가 비어 있으면 모델이 없다고 안내한다)
 //   faceTracking  앞면 카메라로 얼굴을 따라볼지(`shell/Live2DStage`에 넘긴다)
 //   cameraLed     카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기(0~100%, `shell/Live2DStage`에 넘긴다)
+//   translation   자막 아래에 음성 번역을 보일지 여부(`shell/Live2DStage`에 넘긴다)
 // 렌더러(`Live2D` QML 모듈)는 `active`인 동안에만 만든다. 모드를 떠나면 모델과 텍스처 메모리를 놓는다.
 // 렌더러 화면은 별도 파일(`shell/Live2DStage`)을 `Loader`로 읽어서, `Live2D` 모듈이 없는 이미지(`toss.live2d` 끔)에서도 메인 화면은 뜨고 이 자리에만 안내를 띄운다.
 // 읽는 동안과 읽지 못했을 때는 가운데 디스플레이에 상태를 보여 준다.
@@ -19,6 +20,7 @@ Item {
     property bool searched: false
     property bool faceTracking: false
     property int cameraLed: 50
+    property bool translation: true
 
     FolderListModel {
         id: files
@@ -37,6 +39,7 @@ Item {
             item.source = Qt.binding(() => root.source)
             item.tracking = Qt.binding(() => root.faceTracking)
             item.cameraLed = Qt.binding(() => root.cameraLed)
+            item.translation = Qt.binding(() => root.translation)
         }
     }
 

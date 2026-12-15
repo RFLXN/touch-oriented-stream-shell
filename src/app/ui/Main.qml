@@ -191,6 +191,7 @@ Window {
             folder: win.assistantModel ? live2dModels.folder(win.assistantModel) : ""
             faceTracking: daemon.device.face_tracking !== false
             cameraLed: daemon.device.camera_led ?? 50
+            translation: daemon.device.voice_translation !== false
             searched: live2dModels.ready
         }
 

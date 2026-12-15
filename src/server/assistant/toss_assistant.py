@@ -24,15 +24,22 @@
 #                                                          서버에 저장되어 모든 대화창과 대화에 똑같이 적용되며 다음 답부터 쓴다(`chat.py`)
 #                   {"type":"llm_config","provider":"agy","model":"..","effort":"low"}
 #                                                          쓸 프로바이더, 모델, 생각 깊이를 바꾼다(빠진 값은 유지). 서버에 저장되어 모든 대화창에 적용된다
+#                   {"type":"speech_language","language":"same"|"korean"|"japanese"|"english"}
+#                                                          목소리로 읽을 언어를 바꾼다. "same"은 답의 글 그대로, 언어를 고르면 LLM이 문장마다 그 언어로
+#                                                          옮긴 말을 붙이고 그것을 읽는다(`chat.py`의 "음성 언어"). 서버에 저장되어 모든 대화창에 적용된다
 #   서버 -> 대화창  {"type":"history","messages":[..],"reply":{"id","text"}|null,"llm":<아래 llm 형식>,"memory":<기억한 사실 수>,
-#                    "custom_prompt":"<추가 프롬프트>"}
+#                    "custom_prompt":"<추가 프롬프트>","speech":"<음성 언어>"}
 #                                                          접속 직후 한 번. `messages`는 최근 대화(아래 message 형식), `reply`는 만들고 있는 답
 #                   {"type":"message","id":..,"role":"user"|"assistant","text":"..","time":<유닉스 초>}
 #                                                          대화 기록에 한 줄이 더해졌다(사용자 말은 받자마자, 답은 다 만든 뒤)
 #                   {"type":"reply_start","id":..}         답을 만들기 시작했다. 다 만든 답의 `message`도 같은 `id`를 쓴다
 #                   {"type":"reply","id":..,"delta":".."}  답의 글자 조각
 #                   {"type":"sentence","id":..,"index":..,"text":".."}
-#                                                          답에서 끝난 문장 하나(0부터 차례로). 링크, 마크다운 기호, 이모지를 지운 읽을 문장이다(TTS용)
+#                                                          답에서 끝난 문장 하나(0부터 차례로). 링크, 마크다운 기호, 이모지를 지운 읽을 문장이다(TTS용).
+#                                                          음성 언어를 골랐으면 그 언어로 옮긴 말이다(이미 그 언어인 문장은 원문)
+#                   {"type":"translation","id":..,"index":..,"text":".."}
+#                                                          같은 `index`의 `sentence`가 번역이다(덱 화면에도 보낸다)
+#                   {"type":"speech","language":".."}      음성 언어가 바뀌었다
 #                   {"type":"error","id":..,"text":".."}   답을 만들지 못했다
 #                   {"type":"reply_end","id":..}           답 만들기가 끝났다(성공과 실패 모두)
 #                   {"type":"emotion","id":..,"index":..,"emotion":"happy"|..|"","gesture":"nod"|..|""}
@@ -44,8 +51,10 @@
 #                   {"type":"reset"}                       대화가 지워졌다
 #
 # 덱 화면(`role` "stage", 덱 UI의 `AssistantLink`). 어시스턴트 모드인 동안 붙어 있으며 받기만 한다(얼굴 추적과 따로 접속한다).
-#   서버 -> 덱  {"type":"stage","replying":true|false,"text":".."}   접속 직후 한 번(`text`는 만들고 있는 답의 지금까지 글)
+#   서버 -> 덱  {"type":"stage","replying":true|false,"text":"..","translation":".."}
+#                                                          접속 직후 한 번(`text`는 만들고 있는 답의 지금까지 글, `translation`은 지금까지의 음성 번역)
 #               {"type":"reply_start","id":..} / {"type":"reply","id":..,"delta":".."} / {"type":"reply_end","id":..} / 위의 {"type":"emotion",..}
+#               / 위의 {"type":"translation",..}(음성 언어를 골랐을 때 읽는 번역. 덱이 설정에 따라 자막 아래에 작게 보여 준다)
 #               `reply`는 태그와 메모를 지운 답의 글 조각이다(덱이 자막으로 보여 준다). 대화창과 따로 보내며, 답 끝의 출처 목록
 #               (`Sources:`나 `출처:`로 시작하는 줄부터)은 빼고 말로 읽을 부분만 담는다. 접속 직후의 `text`도 같다
 #               감정은 neutral, happy, sad, angry, surprised, love, excited, gloomy, shy, thinking, 동작은 nod, shake, tilt, bounce다

@@ -12,6 +12,7 @@
 //   LAYOUT / Edit layout     편집 모드 진입 요청(`editLayout`, 실제 편집은 `Main`과 `Pager`가 처리)
 //   LAYOUT / Reset layout    기본 배치로 초기화. 확인 다이얼로그를 거친다(`confirmAsked`, 다이얼로그는 `Main`의 `ConfirmDialog`)
 //   ASSISTANT / Model        어시스턴트 모드에 띄울 Live2D 모델 화면으로 이동(`opened("models")`). 지금 쓰는 모델 이름(`assistantModel`)을 보여 준다
+//   ASSISTANT / Voice translation 음성 번역 자막 토글: 어시스턴트가 목소리를 다른 언어로 옮겨 읽을 때 자막 아래에 그 번역을 작게 보인다(`device.voice_translation`, 덱에 저장)
 //   ASSISTANT / Follow faces 얼굴 추적 토글: 어시스턴트 모드에서 앞면 카메라로 사람 얼굴을 찾아 모델이 바라보게 한다(`device.face_tracking`, 덱에 저장)
 //   ASSISTANT / Camera light 카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기 슬라이더(`device.camera_led`, 0~100%, 0이면 끔).
 //                            끄는 동안 바로 반영하고 손을 뗀 값을 덱에 저장한다. 얼굴 추적이 켜져 있을 때만 보인다.
@@ -143,6 +144,17 @@ Column {
             note: root.assistantModel || "No Live2D model on this deck"
             chevron: true
             onTapped: root.opened("models")
+        }
+        SettingsRow {
+            id: translationRow
+            title: "Voice translation"
+            note: "Show the spoken translation under the caption"
+            onTapped: root.link.setVoiceTranslation(root.device.voice_translation === false)
+            Toggle {
+                on: root.device.voice_translation !== false
+                interactive: false
+                down: translationRow.pressed
+            }
         }
         SettingsRow {
             id: faceRow

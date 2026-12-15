@@ -5,6 +5,11 @@ edition = "2021"
 description = "토스 프론트 스트림덱용 호스트 데몬 및 CLI. 덱에 접속해 상태(미디어 정보, 앨범 아트 등)를 전송하고 덱의 요청을 실행한다."
 publish = false
 
+[features]
+# 어시스턴트 음성을 GPU(ONNX Runtime WebGPU: Linux는 Vulkan, Windows는 D3D12)로 합성한다. 끄면 CPU로만 합성한다(WebGPU 사전 빌드가 없는 aarch64 등)
+default = ["gpu"]
+gpu = ["ort/webgpu"]
+
 [dependencies]
 toss-proto = { path = "../proto" }
 toss-meter = { path = "../meter" }
@@ -14,10 +19,13 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "api-31", "tls-native"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 libpulse-binding = { version = "2.30", default-features = false }
+libpulse-simple-binding = { version = "2.29", default-features = false }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

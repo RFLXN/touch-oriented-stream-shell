@@ -383,6 +383,15 @@ impl Shared {
         self.refresh_device();
     }
 
+    /// 음성 번역 자막을 켜거나 끄고 저장한 뒤 UI 클라이언트에 알린다.
+    pub fn set_voice_translation(&self, on: bool) {
+        if let Err(e) = self.device.set_voice_translation(on) {
+            eprintln!("device: {e}");
+        }
+        self.touch();
+        self.refresh_device();
+    }
+
     /// 어시스턴트 모델을 바꾸고 저장한 뒤 UI 클라이언트에 알린다(거절해도 현재 값을 다시 보낸다).
     pub fn set_assistant_model(&self, name: &str) {
         if let Err(e) = self.device.set_assistant_model(name) {

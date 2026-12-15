@@ -128,6 +128,7 @@ fn handle(shared: &Arc<Shared>, msg: ClientMsg) {
         ClientMsg::Mode { mode } => shared.set_mode(&mode),
         ClientMsg::AssistantModel { name } => shared.set_assistant_model(&name),
         ClientMsg::FaceTracking { on } => shared.set_face_tracking(on),
+        ClientMsg::VoiceTranslation { on } => shared.set_voice_translation(on),
         ClientMsg::CameraLed { level, keep } => shared.set_camera_led(level, keep),
         ClientMsg::Active => {}
         ClientMsg::CardLearn { on } => shared.card_cmd(cards::Cmd::Learn(on)),

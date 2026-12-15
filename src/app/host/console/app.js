@@ -21,7 +21,8 @@
 // 어시스턴트 대화창은 /api/state와 따로 /api/assistant를 롱 폴링한다(받은 `version`을 다시 주면 바뀔 때까지 기다렸다가 답한다).
 // 어시스턴트 접속 정보는 직접 넣은 설정(`manual_server`)이 없으면 페어링된 덱에서 받은 값(`deck`)을 쓴다. 접속 설정 칸에는 직접 넣은 주소만 채운다.
 // 대화 기록은 다시 그리지 않고 새 줄만 덧붙이며, 만들고 있는 답은 맨 아래 한 줄을 고쳐 쓴다. 맨 아래를 보고 있을 때만 자동으로 내린다.
-// 어시스턴트 설정(프로바이더·모델·생각 깊이, 추가 프롬프트)은 서버에 저장된 값을 칸에 채워 두고, 사용자가 고치지 않은 칸만 서버 값을 따라 고쳐 쓴다.
+// 음성 설정(state.tts)은 이 PC의 설정이라 /api/state와 함께 그린다. 모델 폴더 칸은 고치는 중이면 덮어쓰지 않는다.
+// 어시스턴트 설정(프로바이더·모델·생각 깊이, 음성 언어, 추가 프롬프트)은 서버에 저장된 값을 칸에 채워 두고, 사용자가 고치지 않은 칸만 서버 값을 따라 고쳐 쓴다.
 // 적용하면 서버의 답(설정 변경 알림이나 오류, 상태의 `settled`가 바뀜)이 올 때까지 칸을 잠근다. 고친 칸은 다른 대화창이 바꿔도 덮어쓰지 않는다.
 "use strict";
 
@@ -168,6 +169,7 @@ function draw() {
   once("commands", [state.commands, state.managed], drawCommands);
   once("links", [state.vault, state.discord, state.spotify, state.spotify_callback, state.decks.map((d) => [d.key, d.name])], drawLinks);
   once("about", [state.origins, state.host, state.managed, api], drawAbout);
+  if (state.tts) once("tts", state.tts, () => drawTts(state.tts));
 }
 
 function redrawDecks() {
@@ -550,8 +552,8 @@ function drawAssistant(a) {
   drawPrefs(a);
 }
 
-const filled = { llm: null, prompt: null };
-const pending = { llm: null, prompt: null };
+const filled = { llm: null, prompt: null, speech: null };
+const pending = { llm: null, prompt: null, speech: null };
 const PROMPT_LIMIT = 8000;
 
 function choiceOf(llm, name) {
@@ -581,10 +583,12 @@ function llmFields() {
 
 function drawPrefs(a) {
   const llm = a.llm || {};
-  for (const k of ["llm", "prompt"]) if (pending[k] && a.settled !== pending[k].settled) {
+  for (const k of ["llm", "prompt", "speech"]) if (pending[k] && a.settled !== pending[k].settled) {
     if (!a.error || a.error === pending[k].error) filled[k] = null;
     pending[k] = null;
   }
+  if (!pending.speech) $("a-speech").value = a.speech || "same";
+  $("a-speech").disabled = !a.connected || !!pending.speech;
   if (filled.llm === null || llmFields() === filled.llm) {
     fillLlm(llm, llm.provider || "", llm.model || "", llm.effort || "");
     filled.llm = llmFields();
@@ -654,6 +658,19 @@ $("a-prompt-revert").onclick = () => {
   filled.prompt = null;
   if (assistant) drawPrefs(assistant);
 };
+$("a-speech").onchange = async () => {
+  if (!assistant) return;
+  pending.speech = { settled: assistant.settled, error: assistant.error };
+  drawPrefs(assistant);
+  try {
+    await call("POST", "/api/assistant/speech", { language: $("a-speech").value });
+    toast("음성 언어를 바꿨습니다. 다음 답부터 적용됩니다.");
+  } catch (err) {
+    pending.speech = null;
+    drawPrefs(assistant);
+    toast(err.message, true);
+  }
+};
 
 async function pollAssistant() {
   assistantPolling = true;
@@ -719,6 +736,52 @@ $("a-reset").onclick = async () => {
   if (await ask("대화 초기화", "어시스턴트 서버에 남은 대화 기록과 LLM 대화 세션을 지우고 처음부터 시작합니다. 기억해 둔 사실은 남습니다.", "초기화"))
     act("POST", "/api/assistant/reset", null, "대화를 초기화했습니다");
 };
+
+let modelFilled = null;
+
+function options(select, values, labels, current) {
+  const list = [...values];
+  if (current && !list.includes(current)) list.unshift(current);
+  select.replaceChildren(...list.map((v, i) => h("option", { value: v }, labels ? labels[i] ?? v : v)));
+  select.value = current || list[0] || "";
+}
+
+function drawTts(t) {
+  const s = t.settings;
+  const last = t.last && t.last.seconds ? " · 마지막 문장 " + t.last.seconds.toFixed(1) + "초 분량, 첫 소리 " + t.last.first_audio.toFixed(2) + "초, 실시간 대비 "
+    + t.last.rtf.toFixed(2) + "배" : "";
+  const where = t.device === "gpu" ? "GPU" : "CPU" + (s.device === "gpu" ? " (GPU를 쓸 수 없어 CPU로 돌립니다)" : "");
+  $("v-status").textContent = t.status === "off" ? (s.model ? "꺼져 있습니다." : "모델 폴더를 정한 뒤 켜세요.")
+    : t.status === "loading" ? "모델을 불러오는 중입니다..."
+    : t.status === "error" ? "모델을 쓸 수 없습니다: " + t.error
+    : "준비됨 · " + where + (t.speaking ? " · 읽는 중" : "") + last + (t.error ? " · 마지막 오류: " + t.error : "");
+  $("v-enabled").checked = s.enabled;
+  if (modelFilled === null || $("v-model").value === modelFilled) $("v-model").value = s.model;
+  modelFilled = s.model;
+  options($("v-speaker"), t.speakers, null, s.speaker);
+  const languages = ["auto", ...t.languages.filter((l) => l !== "auto")];
+  options($("v-language"), languages, languages.map((l) => l === "auto" ? "자동" : l), s.language || "auto");
+  $("v-device").value = s.device;
+  if (document.activeElement !== $("v-volume")) $("v-volume").value = s.volume;
+  $("v-volume-text").textContent = "(" + $("v-volume").value + "%)";
+  $("v-test-go").disabled = t.status !== "ready";
+}
+
+const ttsConfig = (patch, ok) => act("POST", "/api/tts/config", patch, ok);
+$("v-open").onclick = () => { $("v-panel").hidden = !$("v-panel").hidden; };
+$("v-enabled").onchange = async () => {
+  const on = $("v-enabled").checked;
+  const patch = on ? { enabled: true, model: $("v-model").value } : { enabled: false };
+  if (!(await ttsConfig(patch, on ? "음성을 켰습니다. 모델을 불러옵니다." : "음성을 껐습니다"))) $("v-enabled").checked = !on;
+};
+$("v-model-form").onsubmit = (e) => { e.preventDefault(); ttsConfig({ model: $("v-model").value }, "모델 폴더를 바꿨습니다"); };
+$("v-speaker").onchange = () => ttsConfig({ speaker: $("v-speaker").value });
+$("v-language").onchange = () => ttsConfig({ language: $("v-language").value });
+$("v-device").onchange = () => ttsConfig({ device: $("v-device").value }, "장치를 바꿨습니다. 모델을 다시 불러옵니다.");
+$("v-volume").oninput = () => { $("v-volume-text").textContent = "(" + $("v-volume").value + "%)"; };
+$("v-volume").onchange = () => ttsConfig({ volume: Number($("v-volume").value) });
+$("v-test-form").onsubmit = (e) => { e.preventDefault(); act("POST", "/api/tts/test", { text: $("v-test").value }); };
+$("v-stop").onclick = () => act("POST", "/api/tts/stop");
 
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 1500);

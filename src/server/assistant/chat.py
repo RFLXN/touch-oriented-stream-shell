@@ -29,6 +29,12 @@
 #
 # LLM 설정: 쓸 프로바이더, 모델, 생각 깊이는 대화창이 `llm_config` 요청으로 바꾸며 `state_dir/llm.json`에 저장되어 모든 대화창에 똑같이 적용된다.
 # 서버 설정(`--llm-config`)은 쓸 수 있는 프로바이더와 처음 값만 정한다.
+#
+# 음성 언어: 목소리(TTS)로 읽을 언어(`speech`, `SPEECH_LANGUAGES`). "same"이면 답의 글을 그대로 읽고, 언어를 고르면 `speech_guide`로 LLM이
+# 답의 문장마다 그 언어로 옮긴 말을 `[say: ...]`로 붙이게 한다. 화면의 글(대화창, 덱 자막)은 그대로 답의 언어로 두고, 읽을 문장(`sentence`)은
+# 그 번역으로 만든다(`Speech`). 번역이 붙지 않은 문장(이미 그 언어인 문장)은 원문을 읽는다. 쓴 번역은 `translation` 이벤트로 대화창과 덱 화면에도
+# 보내 덱이 자막 아래에 작게 보일 수 있게 한다. 대화창의 `speech_language` 요청으로 바꾸며 `state_dir/llm.json`에 저장되고, 추가 프롬프트처럼
+# 이어 가는 대화에는 다음 말에 알림으로 반영한다.
 from __future__ import annotations
 
 import asyncio
@@ -68,14 +74,28 @@ WEB_GUIDE = (
     "\n\n최신 소식, 날씨, 일정, 확인이 필요한 사실처럼 알고 있는 것만으로 답하기 어려우면 웹 검색을 써도 된다. "
     "찾은 내용은 말하듯 짧게 전하고, 링크나 출처를 읽어 주듯 늘어놓지 않는다."
 )
+SPEECH_LANGUAGES = {"same": "", "korean": "한국어", "japanese": "일본어", "english": "영어"}
+SAY_LIMIT = 600
 ASIDE_MARKERS = ("sources:", "출처:")
-TAG = re.compile(r"\[\s*([a-zA-Z]+)\s*\]|\[\s*memo\s*:\s*([^\[\]\n]{1,%d})\]" % MEMO_LIMIT, re.IGNORECASE)
+TAG = re.compile(r"\[\s*([a-zA-Z]+)\s*\]|\[\s*memo\s*:\s*([^\[\]\n]{1,%d})\]|\[\s*say\s*:\s*([^\[\]\n]{1,%d})\]" % (MEMO_LIMIT, SAY_LIMIT), re.IGNORECASE)
 TAG_PENDING = 24
 HISTORY_LIMIT = 200
 TEXT_LIMIT = 4000
 SENTENCE_END = re.compile(r"[。！？]+[」』）)]*|[.!?…~♪]+[\"'”’」』)\]]*(?=\s)|\n+")
 LONG_SENTENCE = 120
 UNSPEAKABLE = re.compile(r"https?://\S+|[*_`#>|]+|[\U0001F000-\U0001FAFF☀-➿️‍]")
+
+
+def speech_guide(language: str) -> str:
+    """음성 언어를 골랐을 때 시스템 프롬프트에 붙이는 규칙(답과 같은 언어면 빈 문자열)."""
+    name = SPEECH_LANGUAGES.get(language, "")
+    if not name:
+        return ""
+    return (
+        "\n\n네 답은 화면에 글로 보이고, 목소리로는 %s로 읽힌다. 답의 글은 지금처럼 쓰되, 각 문장 바로 뒤에 그 문장을 자연스러운 %s 입말로 옮긴 말을 "
+        "[say: ...]로 붙인다(예: 오늘 날씨 좋네요. [say: 같은 뜻의 %s 문장]). 문장이 이미 %s면 붙이지 않는다. [say: ...]는 화면에 보이지 않고 "
+        "그 안의 말만 소리로 읽히므로, 네 말투와 감정을 살려 옮기고 그 안에 다른 태그나 대괄호를 넣지 않는다." % (name, name, name, name)
+    )
 
 
 def speakable(text: str) -> str:
@@ -119,34 +139,47 @@ class Tags:
         self.last = ""
         self.gap = False
 
-    def feed(self, piece: str) -> tuple[str, list[str], list[str]]:
-        """조각을 받아 (태그와 메모를 뺀 글, 찾은 감정·동작 태그, 찾은 메모)를 돌려준다. 메모는 닫힐 때까지 더 오래(`MEMO_LIMIT`자) 들고 있는다."""
+    def feed(self, piece: str) -> tuple[str, list[str], list[str], list[tuple[int, str]]]:
+        """조각을 받아 (태그와 메모를 뺀 글, 찾은 감정·동작 태그, 찾은 메모, 찾은 번역)을 돌려준다. 번역은 (돌려준 글에서 그 태그가 있던 자리, 내용)이다.
+        메모와 번역은 닫힐 때까지 더 오래(`MEMO_LIMIT`, `SAY_LIMIT`자) 들고 있는다."""
         self.buf += piece
-        tags, memos, last, parts = [], [], 0, []
+        tags, memos, says, last, parts = [], [], [], 0, []
         for m in TAG.finditer(self.buf):
             word = (m.group(1) or "").lower()
-            if m.group(2) is None and word not in EMOTIONS and word not in GESTURES:
+            if m.group(2) is None and m.group(3) is None and word not in EMOTIONS and word not in GESTURES:
                 continue
             parts.append(self.buf[last:m.start()])
-            parts.append(None)
+            if m.group(3) is not None:
+                parts.append(("say", " ".join(m.group(3).split())))
+            else:
+                parts.append(None)
             if m.group(2) is not None:
                 memos.append(" ".join(m.group(2).split()))
-            else:
+            elif m.group(3) is None:
                 tags.append(word)
             last = m.end()
         rest = self.buf[last:]
         open_at = rest.rfind("[")
         pending = rest[open_at:].lower() if open_at >= 0 else ""
         compact = pending.replace(" ", "")
-        limit = MEMO_LIMIT + 12 if compact.startswith("[memo") or "[memo".startswith(compact) else TAG_PENDING
+        if compact.startswith("[memo") or "[memo".startswith(compact):
+            limit = MEMO_LIMIT + 12
+        elif compact.startswith("[say") or "[say".startswith(compact):
+            limit = SAY_LIMIT + 12
+        else:
+            limit = TAG_PENDING
         if open_at >= 0 and "]" not in pending and len(pending) <= limit:
             parts.append(rest[:open_at])
             self.buf = rest[open_at:]
         else:
             parts.append(rest)
             self.buf = ""
-        out = []
+        out, size = [], 0
         for part in parts:
+            if isinstance(part, tuple):
+                says.append((size, part[1]))
+                self.gap = True
+                continue
             if part is None:
                 self.gap = True
                 continue
@@ -158,10 +191,12 @@ class Tags:
                     continue
                 if self.last and not self.last.isspace():
                     out.append(" ")
+                    size += 1
                 self.gap = False
             out.append(part)
+            size += len(part)
             self.last = part[-1]
-        return "".join(out), tags, memos
+        return "".join(out), tags, memos, says
 
     def flush(self) -> str:
         rest, self.buf = self.buf, ""
@@ -201,6 +236,51 @@ class Aside:
         return rest
 
 
+class Speech:
+    """TTS로 읽을 문장을 정한다. 내놓는 것은 (읽을 문장, 번역이면 그 번역 아니면 None)의 목록이다.
+
+    번역하지 않으면(`translate` False) 화면 글의 문장을 그대로 읽는다(번역 태그가 와도 버린다).
+    번역하면 `[say: ...]`가 그 앞의 마지막 문장(끝나지 않은 문장이 있으면 그것, 없으면 마지막으로 끝난 문장)을 대신해 읽힌다.
+    번역이 붙지 않은 문장(이미 그 언어인 문장)은 다음 글이 시작되거나, 다른 문장의 번역이 오거나, 답이 끝날 때 원문 그대로 읽는다."""
+
+    def __init__(self, translate: bool):
+        self.translate = translate
+        self.sentences = Sentences()
+        self.unpaired: list[str] = []
+
+    def text(self, spoken: str) -> list[tuple[str, str | None]]:
+        """화면 글(출처 목록을 뺀 것)의 조각을 받는다."""
+        out: list[tuple[str, str | None]] = []
+        if self.translate and self.unpaired and spoken.strip():
+            out += [(s, None) for s in self.unpaired]
+            self.unpaired = []
+        done = self.sentences.feed(spoken)
+        if self.translate:
+            self.unpaired += done
+        else:
+            out += [(s, None) for s in done]
+        return out
+
+    def say(self, translated: str) -> list[tuple[str, str | None]]:
+        """번역 태그 하나를 받는다."""
+        if not self.translate:
+            return []
+        partial = self.sentences.flush()
+        before = self.unpaired if partial else self.unpaired[:-1]
+        out: list[tuple[str, str | None]] = [(s, None) for s in before]
+        self.unpaired = []
+        text = speakable(translated)
+        if text:
+            out.append((text, text))
+        return out
+
+    def flush(self) -> list[tuple[str, str | None]]:
+        """답이 끝났다. 남은 문장을 원문 그대로 내놓는다."""
+        out = [(s, None) for s in self.unpaired + self.sentences.flush()]
+        self.unpaired = []
+        return out
+
+
 class Chat:
     """대화 하나. 서버 설정(`config`)의 프로바이더들을 만들어 두고, 그중 하나(`active`)로 대화한다.
 
@@ -227,8 +307,9 @@ class Chat:
         self.providers: dict[str, Provider] = {name: llm.create(name, opts or {}, state_dir, self.prompt) for name, opts in configured.items()}
         saved = self.load_llm()
         default = config.get("default") or {}
-        self.versions = saved.get("versions") or {"custom": 0, "forget": 0}
+        self.versions = {"custom": 0, "forget": 0, "speech": 0, **(saved.get("versions") or {})}
         self.applied: dict[str, dict] = saved.get("applied") or {}
+        self.speech = saved.get("speech") if saved.get("speech") in SPEECH_LANGUAGES else "same"
         self.active = ""
         for source in (saved, default, {"provider": next(iter(self.providers))}):
             if source.get("provider") in self.providers:
@@ -260,7 +341,7 @@ class Chat:
             return {}
 
     def save_llm(self) -> None:
-        data = {**self.llm.describe(), "versions": self.versions, "applied": self.applied}
+        data = {**self.llm.describe(), "speech": self.speech, "versions": self.versions, "applied": self.applied}
         tmp = self.llm_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
@@ -276,7 +357,7 @@ class Chat:
             log.warning("llm: %s", e)
 
     def prompt(self, fresh: bool) -> str:
-        """시스템 프롬프트: 기본 설정, 추가 프롬프트, 태그 규칙, 기억 규칙, 기억하고 있는 사실.
+        """시스템 프롬프트: 기본 설정, 추가 프롬프트, 태그 규칙, 음성 언어 규칙, 기억 규칙, 기억하고 있는 사실.
         새 대화(`fresh`)면 최근 대화 기록도 붙여, 다른 프로바이더로 바꾼 뒤에도 대화가 이어지게 한다."""
         facts = "\n".join("- " + m["text"] for m in self.memory) or "- (아직 없음)"
         custom = "\n\n사용자가 정한 추가 설정(위 기본 설정과 겹치면 이쪽을 따른다):\n" + self.custom if self.custom else ""
@@ -288,7 +369,7 @@ class Chat:
                 text = m["text"] if len(m["text"]) <= RECENT_CHARS else m["text"][:RECENT_CHARS] + "..."
                 lines.append("%s: %s" % (who, " ".join(text.split())))
             recent = "\n\n지금까지 나눈 최근 대화(이어서 대화한다):\n" + "\n".join(lines)
-        return self.persona + custom + EMOTION_GUIDE + MEMORY_GUIDE + WEB_GUIDE + "\n\n기억하고 있는 사실:\n" + facts + recent
+        return self.persona + custom + EMOTION_GUIDE + speech_guide(self.speech) + MEMORY_GUIDE + WEB_GUIDE + "\n\n기억하고 있는 사실:\n" + facts + recent
 
     def mark_applied(self, provider: Provider, fresh_only: bool = False, was_fresh: bool = False) -> None:
         """지금의 추가 프롬프트와 기억 상태가 이 프로바이더의 대화에 들어갔다고 기록한다.
@@ -309,6 +390,10 @@ class Chat:
                          if self.custom else "사용자가 추가 설정을 지웠다. 이전 추가 설정은 더 따르지 않고 기본 설정대로 한다.")
         if seen.get("forget", 0) < self.versions["forget"]:
             notes.append("사용자가 기억을 지웠다. 지금까지 기억해 둔 사실은 모두 잊고, 앞으로 새로 알게 되는 것만 다시 기억한다.")
+        if seen.get("speech", 0) < self.versions["speech"]:
+            guide = speech_guide(self.speech).strip()
+            notes.append("목소리로 읽는 언어가 바뀌었다. 이전 규칙 대신 이것을 따른다:\n" + guide if guide
+                         else "이제 목소리는 답의 글을 그대로 읽는다. 앞으로 [say: ...]를 붙이지 않는다.")
         if not notes:
             return ""
         return "[시스템 알림: 사용자에게 보이지 않는다. 아래 변경을 이후 대화에 반영하고, 알림 자체에는 대답하지 않는다]\n" + \
@@ -343,6 +428,19 @@ class Chat:
             self.save_llm()
             await self.broadcast({"type": "custom_prompt", "text": self.custom})
             log.info("chat: custom prompt %s (%d chars)", "set" if text else "cleared", len(text))
+
+    async def set_speech(self, language: str) -> None:
+        """음성 언어를 바꾸고 저장한다("same" 또는 `SPEECH_LANGUAGES`의 언어). 답을 만드는 중이면 끝난 뒤에 바꾸고, 다음 말에 알림으로 붙여 넣는다."""
+        async with self.turn:
+            if language not in SPEECH_LANGUAGES:
+                await self.broadcast({"type": "error", "id": 0, "text": "unknown speech language: %s" % language})
+                return
+            if language != self.speech:
+                self.speech = language
+                self.versions["speech"] += 1
+                self.save_llm()
+                log.info("chat: speech language %s", language)
+            await self.broadcast({"type": "speech", "language": self.speech})
 
     async def describe_llm(self) -> dict:
         """대화창에 보낼 LLM 설정과 고를 수 있는 프로바이더·모델·생각 깊이."""
@@ -434,7 +532,7 @@ class Chat:
         try:
             reply = {"id": self.reply["id"], "text": self.reply["text"]} if self.reply else None
             await ws.send(json.dumps({"type": "history", "messages": self.messages, "reply": reply, "llm": await self.describe_llm(),
-                                      "memory": len(self.memory), "custom_prompt": self.custom}, ensure_ascii=False))
+                                      "memory": len(self.memory), "custom_prompt": self.custom, "speech": self.speech}, ensure_ascii=False))
             async for raw in ws:
                 if not isinstance(raw, str):
                     continue
@@ -453,6 +551,8 @@ class Chat:
                     asyncio.create_task(self.forget())
                 elif kind == "custom_prompt" and isinstance(request.get("text"), str):
                     asyncio.create_task(self.set_custom(request["text"]))
+                elif kind == "speech_language" and isinstance(request.get("language"), str):
+                    asyncio.create_task(self.set_speech(request["language"]))
                 elif kind == "llm_config":
                     pick = lambda key: request.get(key) if isinstance(request.get(key), str) and request.get(key).strip() else None
                     asyncio.create_task(self.set_llm(pick("provider"), pick("model"), pick("effort")))
@@ -467,7 +567,8 @@ class Chat:
         log.info("%s: stage connected", peer)
         self.stages.add(ws)
         try:
-            await ws.send(json.dumps({"type": "stage", "replying": self.reply is not None, "text": self.reply["spoken"] if self.reply else ""}, ensure_ascii=False))
+            await ws.send(json.dumps({"type": "stage", "replying": self.reply is not None, "text": self.reply["spoken"] if self.reply else "",
+                                      "translation": self.reply["translation"] if self.reply else ""}, ensure_ascii=False))
             async for _ in ws:
                 pass
         except websockets.ConnectionClosed:
@@ -482,9 +583,9 @@ class Chat:
             provider = self.llm
             notes = self.notes_for(provider)
             reply_id = next(self.ids)
-            self.reply = {"id": reply_id, "text": "", "spoken": ""}
+            self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": ""}
             await self.broadcast({"type": "reply_start", "id": reply_id}, stages=True)
-            sentences = Sentences()
+            speech = Speech(self.speech != "same")
             tags = Tags()
             aside = Aside()
             index = 0
@@ -495,7 +596,7 @@ class Chat:
                 async for raw in provider.reply(notes + text):
                     if first is None:
                         first = time.monotonic() - started
-                    piece, found, memos = tags.feed(raw)
+                    piece, found, memos, says = tags.feed(raw)
                     for memo in memos:
                         if self.remember(memo):
                             await self.broadcast({"type": "memory", "count": len(self.memory), "text": memo})
@@ -504,15 +605,20 @@ class Chat:
                         gesture = next((t for t in found if t in GESTURES), "")
                         await self.broadcast({"type": "emotion", "id": reply_id, "index": index, "emotion": emotion, "gesture": gesture}, stages=True)
                     if not self.reply["text"]:
-                        piece = piece.lstrip()
-                    if not piece:
-                        continue
-                    index = await self.emit(reply_id, piece, aside.feed(piece), sentences, index)
+                        cut = len(piece) - len(piece.lstrip())
+                        piece = piece[cut:]
+                        says = [(max(0, at - cut), said) for at, said in says]
+                    done = 0
+                    for at, said in says:
+                        if at > done:
+                            index = await self.emit(reply_id, piece[done:at], aside.feed(piece[done:at]), speech, index)
+                            done = at
+                        index = await self.speak(reply_id, speech.say(said), index)
+                    if piece[done:]:
+                        index = await self.emit(reply_id, piece[done:], aside.feed(piece[done:]), speech, index)
                 rest = tags.flush()
-                index = await self.emit(reply_id, rest, aside.feed(rest) + aside.flush(), sentences, index)
-                for sentence in sentences.flush():
-                    await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": sentence})
-                    index += 1
+                index = await self.emit(reply_id, rest, aside.feed(rest) + aside.flush(), speech, index)
+                index = await self.speak(reply_id, speech.flush(), index)
                 ok = True
             except ProviderError as e:
                 log.warning("llm: %s", e)
@@ -532,7 +638,7 @@ class Chat:
                 log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name, len(answer), first or 0,
                          time.monotonic() - started, " (with notes)" if notes else "")
 
-    async def emit(self, reply_id: int, piece: str, spoken: str, sentences: Sentences, index: int) -> int:
+    async def emit(self, reply_id: int, piece: str, spoken: str, speech: Speech, index: int) -> int:
         """답 조각을 내보낸다: 전체(`piece`)는 대화창에, 말로 내보낼 부분(`spoken`, 출처 목록을 뺀 것)은 덱 자막과 TTS 문장으로. 다음 문장 번호를 돌려준다."""
         if piece:
             self.reply["text"] += piece
@@ -540,9 +646,17 @@ class Chat:
         if spoken:
             self.reply["spoken"] += spoken
             await self.broadcast({"type": "reply", "id": reply_id, "delta": spoken}, stages=True, consoles=False)
-            for sentence in sentences.feed(spoken):
-                await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": sentence})
-                index += 1
+            index = await self.speak(reply_id, speech.text(spoken), index)
+        return index
+
+    async def speak(self, reply_id: int, items: list[tuple[str, str | None]], index: int) -> int:
+        """읽을 문장(`sentence`)을 대화창에 보낸다. 번역이면 `translation`으로 대화창과 덱 화면에도 알린다. 다음 문장 번호를 돌려준다."""
+        for text, translation in items:
+            await self.broadcast({"type": "sentence", "id": reply_id, "index": index, "text": text})
+            if translation:
+                self.reply["translation"] = (self.reply["translation"] + " " + translation).strip()
+                await self.broadcast({"type": "translation", "id": reply_id, "index": index, "text": translation}, stages=True)
+            index += 1
         return index
 
     async def forget(self) -> None:

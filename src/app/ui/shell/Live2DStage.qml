@@ -8,9 +8,11 @@
 //   태그에 동작이 없으면 감정에 따라 기본 동작(`gestures`)을 한다. 답이 끝나고 10초가 지나면 평소 얼굴로 돌아간다.
 // 자막: 답의 글(`AssistantLink.text`)을 아래쪽 디스플레이에 글자가 오는 대로 보여 준다. 길면 마지막 부분이 보이도록 아래에 맞추고,
 //   답이 끝나고 10초가 지나면(표정이 돌아갈 때) 숨긴다. 화면을 누르면 바로 숨긴다.
+//   서버가 목소리를 다른 언어로 옮겨 읽으면(음성 언어) 그 번역(`AssistantLink.translation`)을 자막 아래에 작게 함께 보인다(`translation`이 켜져 있을 때).
 //   source        모델 설정 파일 경로
 //   tracking      얼굴 추적(앞면 카메라) 사용 여부
 //   cameraLed     카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기(0~100%, `FaceTracker.ledLevel`)
+//   translation   자막 아래에 음성 번역을 보일지 여부
 //   status error  렌더러의 읽기 상태(`Live2DView`와 같다)
 import QtQuick
 import Live2D
@@ -21,6 +23,7 @@ Item {
     property alias source: view.source
     property bool tracking: false
     property int cameraLed: 50
+    property bool translation: true
     readonly property string status: view.status
     readonly property string error: view.error
 
@@ -115,16 +118,29 @@ Item {
     Display {
         id: caption
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.gridMargin }
-        height: Math.min(captionText.implicitHeight + 32, parent.height * 0.3)
+        height: Math.min(captionColumn.implicitHeight + 32, parent.height * 0.3)
         visible: root.captionShown && link.text !== ""
-        Txt {
-            id: captionText
+        Column {
+            id: captionColumn
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16 }
-            color: Theme.displayInk
-            font.pixelSize: Theme.fTitle
-            wrapMode: Text.Wrap
-            lineHeight: 1.15
-            text: link.text
+            spacing: 6
+            Txt {
+                width: parent.width
+                color: Theme.displayInk
+                font.pixelSize: Theme.fTitle
+                wrapMode: Text.Wrap
+                lineHeight: 1.15
+                text: link.text
+            }
+            Txt {
+                width: parent.width
+                visible: root.translation && link.translation !== ""
+                color: Theme.displayDim
+                font.pixelSize: Theme.fSmall
+                wrapMode: Text.Wrap
+                lineHeight: 1.1
+                text: link.translation
+            }
         }
     }
 

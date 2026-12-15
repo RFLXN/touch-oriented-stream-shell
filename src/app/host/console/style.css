@@ -113,3 +113,6 @@ dialog h3, dialog > form > p { padding: 0 18px; }
   .step { grid-template-columns: 1fr; }
   .triple { grid-template-columns: 1fr; }
 }
+.row.tight { padding: 8px 0; border: 0; }
+.chat-input.plain { border-top: 0; padding: 6px 0 4px; }
+input[type=range] { width: 100%; accent-color: var(--accent); }

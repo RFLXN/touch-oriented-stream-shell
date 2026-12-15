@@ -44,6 +44,7 @@ mod session;
 mod spotify;
 mod standby;
 mod store;
+mod tts;
 mod trust;
 mod vault;
 mod web;
@@ -107,6 +108,9 @@ const USAGE: &str = "사용법:
   toss-connector spotify set          Spotify 앱 키(Client ID, Client Secret)를 입력받아 덱에 저장
   toss-connector spotify link         브라우저로 Spotify에 로그인해 덱이 토큰을 발급받게 함 (처음 한 번)
   toss-connector spotify forget       덱에서 Spotify 키와 토큰 삭제
+  toss-connector tts inspect <모델 폴더>   어시스턴트 음성 모델(Qwen3-TTS ONNX)의 그래프 입출력 출력
+  toss-connector tts say <모델 폴더> <문장> [--cpu] [--speaker 이름] [--language 언어] [--out 파일.wav]
+                                 문장을 두 번 합성해 걸린 시간을 보이고 재생(--out이면 WAV로 저장). 데몬의 음성 설정은 웹 콘솔에서 바꿈
                                  discord 명령은 실행 중인 toss-connector(웹 콘솔 포함)와 덱 연결이 필요합니다.
                                  이 PC가 처음 덱 금고를 쓰면 덱 화면에서 허용 여부를 묻습니다.
 옵션:
@@ -131,7 +135,7 @@ fn main() {
             }
             "--deck" => deck_addr = Some(args.next().unwrap_or_else(|| usage("--deck 뒤에 주소를 지정해야 합니다"))),
             "--config" => config = Some(args.next().unwrap_or_else(|| usage("--config 뒤에 디렉터리 경로를 지정해야 합니다")).into()),
-            other if command == "command" => rest.push(other.to_string()),
+            other if command == "command" || command == "tts" => rest.push(other.to_string()),
             "--no-console" => no_console = true,
             "--no-wake" => no_wake = true,
             "--version" => {
@@ -175,6 +179,7 @@ fn main() {
         "console" => console::cli(&store, &rest),
         "discord" => console::discord_cli(&store, rest.first().map(String::as_str)),
         "spotify" => console::spotify_cli(&store, rest.first().map(String::as_str)),
+        "tts" => tts::cli(&rest),
         other => usage(&format!("알 수 없는 명령: {other}")),
     }
 }

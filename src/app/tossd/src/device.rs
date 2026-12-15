@@ -19,12 +19,13 @@
 //!   어시스턴트 모델  어시스턴트 모드에 띄울 Live2D 모델의 폴더 이름(`assistant_model`, `/usr/share/toss/live2d/` 아래). 데몬은 이름 형식(`valid_model`)만
 //!          확인해 저장하고 알려 준다. 폴더가 실제로 있는지는 UI가 확인하며, 없거나 비어 있으면 UI가 이름순 첫 모델을 쓴다.
 //!   얼굴 추적  어시스턴트 모드에서 앞면 카메라로 사람 얼굴을 찾아 모델이 바라보게 할지 여부(`face_tracking`, 기본 켬). 카메라는 UI가 다룬다.
+//!   음성 번역 자막  어시스턴트가 목소리를 다른 언어로 옮겨 읽을 때 자막 아래에 그 번역을 작게 보일지 여부(`voice_translation`, 기본 켬). 표시는 UI가 한다.
 //!   카메라 LED  카메라가 켜져 있는 동안 켜는 카메라 옆 LED의 밝기(`camera_led`, 0~100%, 0이면 켜지 않음, 기본 `DEFAULT_CAMERA_LED`).
 //!          데몬은 값을 저장하고 알려 주기만 하며, LED는 카메라를 다루는 UI가 켠다.
 //!
 //! 도우미는 FIFO를 열어 둔 채 요청을 순차 처리하므로, 이전 작업이 진행 중일 때 보낸 명령도 누락되지 않고 대기열에서 처리된다.
 //!
-//! 밝기, SSH, 테마, 자동 절전, 모드, 어시스턴트 모델, 얼굴 추적, 카메라 LED 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
+//! 밝기, SSH, 테마, 자동 절전, 모드, 어시스턴트 모델, 얼굴 추적, 음성 번역 자막, 카메라 LED 설정은 기기에 영구 저장(`data_dir/settings.json`)되며, 밝기는 부팅 시 복원된다.
 //! 테마, 모드, 어시스턴트 모델은 데몬이 시작할 때 읽어 두고, UI가 접속하면 `device` 상태로 받아 그대로 적용한다.
 //! 화면이 완전히 꺼지면 다시 켤 방법이 없으므로 최저 밝기 하한(`BRIGHTNESS_FLOOR`)을 둔다.
 
@@ -80,6 +81,8 @@ pub struct DeviceState {
     pub assistant_model: String,
     /// 어시스턴트 모드에서 카메라로 얼굴을 따라볼지 여부
     pub face_tracking: bool,
+    /// 음성 번역을 자막 아래에 작게 보일지 여부
+    pub voice_translation: bool,
     /// 카메라 옆 LED 밝기(0~100%)
     pub camera_led: u32,
 }
@@ -122,6 +125,9 @@ struct Saved {
     /// 얼굴 추적. 없으면 켜진 것으로 본다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     face_tracking: Option<bool>,
+    /// 음성 번역 자막. 없으면 켜진 것으로 본다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voice_translation: Option<bool>,
     /// 카메라 LED 밝기(%). 없으면 `DEFAULT_CAMERA_LED`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera_led: Option<u32>,
@@ -151,6 +157,8 @@ pub struct Device {
     assistant_model: Mutex<String>,
     /// 얼굴 추적 여부(시작할 때 읽고, 바꿀 때마다 저장한다)
     face_tracking: Mutex<bool>,
+    /// 음성 번역 자막 여부(시작할 때 읽고, 바꿀 때마다 저장한다)
+    voice_translation: Mutex<bool>,
     /// 카메라 LED 밝기(시작할 때 읽고, 손을 뗀 값을 저장한다)
     camera_led: Mutex<u32>,
 }
@@ -193,6 +201,7 @@ impl Device {
         *self.mode.lock().unwrap() = saved.mode.filter(|m| valid_mode(m)).unwrap_or_else(|| DEFAULT_MODE.into());
         *self.assistant_model.lock().unwrap() = saved.assistant_model.filter(|m| valid_model(m)).unwrap_or_default();
         *self.face_tracking.lock().unwrap() = saved.face_tracking.unwrap_or(true);
+        *self.voice_translation.lock().unwrap() = saved.voice_translation.unwrap_or(true);
         *self.camera_led.lock().unwrap() = saved.camera_led.unwrap_or(DEFAULT_CAMERA_LED).min(100);
         self
     }
@@ -236,6 +245,7 @@ impl Device {
             mode: self.mode.lock().unwrap().clone(),
             assistant_model: self.assistant_model.lock().unwrap().clone(),
             face_tracking: *self.face_tracking.lock().unwrap(),
+            voice_translation: *self.voice_translation.lock().unwrap(),
             camera_led: *self.camera_led.lock().unwrap(),
         }
     }
@@ -260,6 +270,15 @@ impl Device {
             return Ok(());
         }
         self.save(|s| s.face_tracking = Some(on))
+    }
+
+    /// 음성 번역 자막을 켜거나 끄고 저장한다. 저장에 실패해도 이번 실행 동안은 바꾼 값을 쓴다.
+    pub fn set_voice_translation(&self, on: bool) -> Result<(), String> {
+        *self.voice_translation.lock().unwrap() = on;
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        self.save(|s| s.voice_translation = Some(on))
     }
 
     /// 카메라 LED 밝기(%)를 바꾼다. 100을 넘으면 100으로 줄인다. `keep`이면 저장한다(슬라이더를 끄는 동안에는 저장하지 않는다).
@@ -384,7 +403,7 @@ mod tests {
         let (dev, dir) = fake("range", "255\n", "200\n");
         assert_eq!(
             dev.state(),
-            DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, auto_sleep: true, mode: "deck".into(), face_tracking: true, camera_led: 50, ..DeviceState::default() }
+            DeviceState { brightness: 200, brightness_min: 10, brightness_max: 255, auto_sleep: true, mode: "deck".into(), face_tracking: true, voice_translation: true, camera_led: 50, ..DeviceState::default() }
         );
         dev.set_brightness(120, false).unwrap();
         assert_eq!(dev.state().brightness, 120);
@@ -511,6 +530,10 @@ mod tests {
         dev.set_face_tracking(false).unwrap();
         let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
         assert!(!dev.state().face_tracking);
+        assert!(dev.state().voice_translation);
+        dev.set_voice_translation(false).unwrap();
+        let dev = Device::at(&dir.join("backlight"), &dir.join("helper"), &dir.join("settings.json"));
+        assert!(!dev.state().voice_translation);
         assert_eq!(dev.state().camera_led, 50);
         dev.set_camera_led(20, false).unwrap();
         assert_eq!(dev.state().camera_led, 20);
