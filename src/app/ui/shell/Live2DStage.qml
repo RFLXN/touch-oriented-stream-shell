@@ -6,8 +6,10 @@
 //   감정에 맞는 표정은 모델의 표정 이름(`Live2DView.expressions`, VTube Studio 단축키 이름)에서 `moods`의 낱말로 찾는다. 맞는 표정이 없으면 표정을 지운다.
 //   표정 파일과 함께 표준 얼굴 파라미터로 기분(`Live2DView.mood`)도 바꾼다(입꼬리, 눈웃음, 눈썹). 표정 파일이 없는 모델도 얼굴이 바뀐다.
 //   태그에 동작이 없으면 감정에 따라 기본 동작(`gestures`)을 한다. 답이 끝나고 10초가 지나면 평소 얼굴로 돌아간다.
-// 자막: 아래쪽 디스플레이에 이번 답의 사용자 말(오른쪽 정렬, 흐리게), 답을 기다리는 동안 진행 중 표시(점 셋), 답의 자막(`AssistantLink.caption`)을
-//   차례로 보여 준다. 길면 마지막 부분이 보이도록 아래에 맞춘다. 화면을 누르면 답을 만들거나 읽는 중이 아닐 때 바로 숨긴다.
+// 자막: 말풍선 두 개(`Bubble`, 꼬리까지 한 윤곽선)로 보여 준다. 이번 답의 사용자 말은 가운데 아래에서 올라오는 반전 색 말풍선(꼬리가 아래, 살짝 오른쪽)에 두고,
+//   답을 기다리는 동안의 진행 중 표시(점 셋)와 답의 자막(`AssistantLink.caption`)은 그 바로 위 가운데에서 내려오는 말풍선(꼬리가 위, 살짝 왼쪽)에 둔다.
+//   말풍선은 글에 맞춰 넓어진다. 답의 말풍선이 화면 높이의 32%를 넘으면 마지막 부분이 보이도록 아래에 맞춘다.
+//   화면을 누르면 답을 만들거나 읽는 중이 아닐 때 바로 숨긴다.
 //   PC의 커넥터가 목소리로 읽으면 자막은 문장의 소리가 들리기 시작할 때마다 이어 붙고, 마지막 문장이 다 들린 뒤 2.5초가 지나면 닫는다
 //   (재생 알림이 오지 않으면 답이 끝나고 60초 뒤 닫는다). 목소리로 읽지 않으면 답의 글이 오는 대로 늘어나고 답이 끝나고 10초 뒤 닫는다.
 //   서버가 목소리를 다른 언어로 옮겨 읽으면(음성 언어) 그 번역(`AssistantLink.captionTranslation`)을 자막 아래에 작게 함께 보인다(`translation`이 켜져 있을 때).
@@ -17,6 +19,7 @@
 //   translation   자막 아래에 음성 번역을 보일지 여부
 //   status error  렌더러의 읽기 상태(`Live2DView`와 같다)
 import QtQuick
+import QtQuick.Shapes
 import Live2D
 import "../kit"
 
@@ -138,27 +141,91 @@ Item {
         onCanceled: root.touching = false
     }
 
-    Display {
-        id: caption
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: Theme.gridMargin }
-        height: Math.min(captionColumn.implicitHeight + 32, parent.height * 0.3)
-        visible: root.captionShown && (link.user !== "" || link.caption !== "")
-        Column {
-            id: captionColumn
-            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16 }
-            spacing: 6
-            Txt {
-                width: parent.width
-                visible: link.user !== ""
-                color: Theme.displayDim
-                font.pixelSize: Theme.fBody
-                horizontalAlignment: Text.AlignRight
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                text: link.user
+    component Bubble: Item {
+        id: bubble
+        default property alias content: inner.data
+        property bool shown: false
+        property bool tailDown: true
+        property color fill: Theme.display
+        property color ink: Theme.displayInk
+        readonly property int pad: 14
+        readonly property real tailSize: 16
+        readonly property real tailBase: 14
+        readonly property real radius: Math.min(18, height / 2)
+        readonly property real tailX: tailDown ? Math.min(width - radius - tailBase, width / 2 + 20)
+                                               : Math.max(radius + tailBase, width / 2 - 20)
+        readonly property string outline: {
+            const w = width, h = height, r = radius, x = tailX, b = tailBase, s = tailSize
+            const top = tailDown ? `M ${r} 0 H ${w - r}` : `M ${r} 0 H ${x - b} L ${x} ${-s} L ${x} 0 H ${w - r}`
+            const bottom = tailDown ? `H ${x + b} L ${x} ${h + s} L ${x} ${h} H ${r}` : `H ${r}`
+            return `${top} A ${r} ${r} 0 0 1 ${w} ${r} V ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h} ${bottom} A ${r} ${r} 0 0 1 0 ${h - r} V ${r} A ${r} ${r} 0 0 1 ${r} 0 Z`
+        }
+        opacity: shown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+        transform: Translate {
+            y: bubble.shown ? 0 : bubble.tailDown ? 16 : -16
+            Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        }
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                fillColor: bubble.fill
+                strokeColor: Qt.alpha(bubble.ink, 0.3)
+                strokeWidth: 1.5
+                PathSvg { path: bubble.outline }
             }
+        }
+        Item {
+            id: inner
+            anchors { fill: parent; margins: bubble.pad }
+            clip: true
+        }
+    }
+
+    readonly property real bubbleMax: width - Theme.gridMargin * 2 - 28
+
+    Bubble {
+        id: said
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Theme.gridMargin + tailSize }
+        width: saidText.width + pad * 2
+        height: saidText.height + pad * 2
+        fill: Theme.displayFlip
+        ink: Theme.displayFlipInk
+        shown: root.captionShown && link.user !== ""
+        Txt {
+            id: saidText
+            width: Math.min(implicitWidth, root.width * 0.7)
+            color: Theme.displayFlipInk
+            font.pixelSize: Theme.fBody
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            text: link.user
+        }
+    }
+
+    Bubble {
+        id: reply
+        anchors {
+            horizontalCenter: parent.horizontalCenter
+            bottom: said.shown ? said.top : parent.bottom
+            bottomMargin: said.shown ? 12 : Theme.gridMargin
+        }
+        width: Math.max(replyColumn.width, 44) + pad * 2
+        height: Math.min(replyColumn.implicitHeight, root.height * 0.32) + pad * 2
+        tailDown: false
+        shown: root.captionShown && (link.waiting || link.caption !== "")
+        Column {
+            id: replyColumn
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom }
+            width: Math.max(dots.visible ? dots.implicitWidth : 0, captionText.visible ? captionText.width : 0,
+                            translationText.visible ? translationText.width : 0)
+            spacing: 6
             Row {
+                id: dots
+                anchors.horizontalCenter: parent.horizontalCenter
                 visible: link.waiting
                 spacing: 8
                 height: 24
@@ -173,7 +240,7 @@ Item {
                         color: Theme.displayInk
                         opacity: 0.25
                         SequentialAnimation on opacity {
-                            running: link.waiting && caption.visible
+                            running: link.waiting && reply.visible
                             loops: Animation.Infinite
                             PauseAnimation { duration: index * 180 }
                             NumberAnimation { to: 1; duration: 300 }
@@ -184,7 +251,8 @@ Item {
                 }
             }
             Txt {
-                width: parent.width
+                id: captionText
+                width: Math.min(implicitWidth, root.bubbleMax)
                 visible: link.caption !== ""
                 color: Theme.displayInk
                 font.pixelSize: Theme.fTitle
@@ -193,7 +261,8 @@ Item {
                 text: link.caption
             }
             Txt {
-                width: parent.width
+                id: translationText
+                width: Math.min(implicitWidth, root.bubbleMax)
                 visible: root.translation && link.captionTranslation !== ""
                 color: Theme.displayDim
                 font.pixelSize: Theme.fSmall

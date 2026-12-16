@@ -29,6 +29,7 @@
 //   5. 색상은 절제한다. 패널 전체는 무채색으로 두고, 색상은 몇 가지 버튼 컬러와 인디케이터 상태색에만 사용한다.
 //
 // 라이트 모드와 다크 모드 두 벌을 제공한다. `dark`를 전환하면 모든 색상이 `k`(0=라이트, 1=다크)를 따라 부드럽게 보간된다.
+// `displayFlip`, `displayFlipInk`는 반대 모드의 디스플레이 바탕과 글자색이다(어시스턴트 화면의 사용자 말풍선처럼 눈에 띄게 뒤집을 때).
 // `dark`와 `glass`는 덱에 저장된 값을 `Main`이 데몬에서 받아 넣는다. 그 값을 받기 전(`settled`가 false)에는 바뀌어도 애니메이션 없이 바로 적용한다.
 pragma Singleton
 import QtQuick
@@ -72,6 +73,8 @@ QtObject {
     readonly property color displayShade: pick("#5a000000", "#b0000000")
     readonly property color displaySeam: pick("#a3a199", "#000000")
     readonly property color displayGlare: pick("#2affffff", "#13ffffff")
+    readonly property color displayFlip: pick("#07090a", "#d2d5cb")
+    readonly property color displayFlipInk: pick("#edf1ee", "#1f231f")
     readonly property color accent: "#ff5f1f"
     readonly property color spotifyGreen: "#1ed760"
 
