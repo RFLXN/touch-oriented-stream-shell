@@ -98,6 +98,8 @@ dialog h3, dialog > form > p { padding: 0 18px; }
 .msg.user { align-self: flex-end; background: var(--key); }
 .msg.assistant { align-self: flex-start; background: var(--well); }
 .msg.pending { opacity: .75; }
+.msg em.narration { color: var(--dim); }
+.msg pre { margin: 6px 0; padding: 6px 8px; background: var(--plate); border: 1px solid var(--line); border-radius: var(--r); white-space: pre; overflow-x: auto; font-size: 12px; }
 .msg time { display: block; font-size: 11px; color: var(--dim); margin-top: 2px; }
 .chat-input { display: flex; gap: 10px; align-items: flex-end; padding: 12px 18px 14px; border-top: 1px solid var(--line); }
 .chat-input textarea { flex: 1; font: inherit; color: var(--ink); background: var(--well); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 10px; resize: vertical; }

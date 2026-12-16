@@ -85,10 +85,18 @@
               <option value="japanese">항상 일본어</option>
               <option value="english">항상 영어</option>
             </select></label>
-          <form id="a-custom">
-            <label class="field"><span>추가 프롬프트 <i>(캐릭터 설정, 말투, 호칭 등. 다음 답부터 모든 대화에 적용)</i></span>
-              <textarea id="a-prompt" rows="10" spellcheck="false" maxlength="8000" placeholder="비워 두면 기본 설정만 사용합니다"></textarea></label>
-            <div class="actions"><span class="note grow" id="a-prompt-note"></span><button type="button" id="a-prompt-revert" class="key">되돌리기</button><button id="a-prompt-save" class="key accent">저장</button></div>
+          <form id="a-char">
+            <p class="note">캐릭터 설정은 대화를 AI 채팅처럼 꾸밉니다. 카드와 첫 메시지는 시스템 프롬프트에 들어가고, 로어북과 리마인더는 매 턴 사용자 말에 붙습니다.
+              답의 지문(<code>*...*</code>)과 코드 블록은 이 대화창에만 보이고 덱 자막과 목소리에서는 빠집니다.</p>
+            <label class="field"><span>캐릭터 카드 <i>(성격, 말투, 관계, 예시 대화. 카드를 바꾸면 다음 말부터 적용)</i></span>
+              <textarea id="a-card" rows="14" spellcheck="false" maxlength="16000" placeholder="비워 두면 기본 설정만 사용합니다"></textarea></label>
+            <label class="field"><span>첫 메시지 <i>(대화를 초기화하면 캐릭터가 이 말로 먼저 말을 겁니다)</i></span>
+              <textarea id="a-first" rows="3" spellcheck="false" maxlength="2000"></textarea></label>
+            <label class="field"><span>리마인더 <i>(매 턴 사용자 말 맨 뒤에 붙습니다. 짧게 쓰세요)</i></span>
+              <textarea id="a-reminder" rows="3" spellcheck="false" maxlength="1000"></textarea></label>
+            <label class="field"><span>로어북 <i>(JSON 배열 <code>[{"id", "keywords": [..], "content"}]</code>. 사용자 말에 키워드가 있으면 그 내용을 붙입니다)</i></span>
+              <textarea id="a-lore" rows="8" spellcheck="false" placeholder="[]"></textarea></label>
+            <div class="actions"><span class="note grow" id="a-char-note"></span><button type="button" id="a-char-revert" class="key">되돌리기</button><button id="a-char-save" class="key accent">저장</button></div>
           </form>
         </div>
         <div id="a-log" class="chat-log"></div>

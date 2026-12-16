@@ -16,16 +16,21 @@
 #   기억  `MEMORY_GUIDE`로 LLM이 오래 기억할 사실을 `[memo: ...]`로 남기게 하고, 이를 글에서 지워 `state_dir/memory.json`에 모은다(최근 `MEMORY_LIMIT`개).
 #         메모를 쓴 대화에는 이미 들어 있으므로 따로 알리지 않고, 새 대화나 프로세스를 다시 띄울 때 시스템 프롬프트(`prompt()`)로 들어간다.
 #         기억은 대화창의 `forget` 요청으로만 지운다.
-#   알림  추가 프롬프트를 바꾸거나 기억을 지우면 프로세스를 다시 띄우지 않고, 그 프로바이더에 다음 말을 보낼 때 알림(`notes_for`)을 앞에 붙인다.
+#   알림  캐릭터 카드를 바꾸거나 기억을 지우면 프로세스를 다시 띄우지 않고, 그 프로바이더에 다음 말을 보낼 때 알림(`notes_for`)을 앞에 붙인다.
 #         어느 변경까지 알렸는지는 프로바이더마다 `state_dir/llm.json`에 기록한다.
-#   답의 글(태그와 메모를 지운 것)은 덱 화면에도 보내 자막처럼 보여 준다(`reply`).
+#   답의 글(태그와 메모를 지운 것)은 덱 화면에도 보내 자막처럼 보여 준다(`reply`). 지문(`*...*`)과 코드 블록은 대화창에만 보내고 덱 자막과
+#   TTS 문장에서는 뺀다(`Narration`). 덱은 받은 글을 그대로 보여 주면 된다.
 #
 # 웹 검색: 프로바이더는 웹 검색과 웹 페이지 읽기만 쓸 수 있다(`WEB_GUIDE`). Claude Code는 검색한 답 끝에 `Sources:` 목록을 붙이는데,
 # `Aside`가 그 줄부터는 대화창에만 보내고 덱 자막과 TTS 문장에서는 뺀다.
 #
-# 추가 프롬프트: 기본 설정(`persona`, 서버 설정) 뒤에 붙는 사용자 프롬프트(캐릭터 설정, 말투, 호칭 등). 대화창이 `custom_prompt` 요청으로 바꾸며
-# 이 서버의 `state_dir/custom-prompt.txt`에 저장되어 모든 대화창과 모든 대화에 똑같이 적용된다(대화창마다 따로 두지 않는다).
-# 바꾸면 다음 말부터 알림으로 반영한다. 비우면 지운다. 최대 `CUSTOM_LIMIT`자.
+# 캐릭터: 대화는 캐릭터 채팅에 가깝게 짠다(`character.py`). 캐시가 깨지지 않도록 바뀌지 않는 것을 앞에, 매 턴 바뀌는 것을 뒤에 둔다.
+#   고정 영역(시스템 프롬프트, `prompt`)   기본 설정(`persona`, 서버 설정) → 기술 규칙(태그, 음성 언어, 기억, 웹 검색, 지문과 코드) → 캐릭터 카드
+#                                          → 첫 메시지 → 기억하고 있는 사실 → (새 대화면) 최근 대화
+#   과거 대화                              프로바이더 세션이 들고 있다
+#   동적 영역(매 턴 보내는 말, `compose`)  알림 → 로어북(키워드가 맞은 항목) → 사용자 말 → 리마인더
+# 대화를 초기화하면 캐릭터가 첫 메시지로 먼저 말을 건다(`greet`: 보통 답과 같은 길로 대화창, 덱 자막, 목소리에 낸다. LLM에는 보내지 않는다).
+# 대화창이 `character` 요청으로 바꾼다. 카드가 바뀌면 다음 말에 알림으로 반영하고, 첫 메시지·리마인더·로어북은 다음 말이나 다음 초기화부터 바로 쓰인다.
 #
 # LLM 설정: 쓸 프로바이더, 모델, 생각 깊이는 대화창이 `llm_config` 요청으로 바꾸며 `state_dir/llm.json`에 저장되어 모든 대화창에 똑같이 적용된다.
 # 서버 설정(`--llm-config`)은 쓸 수 있는 프로바이더와 처음 값만 정한다.
@@ -33,7 +38,7 @@
 # 음성 언어: 목소리(TTS)로 읽을 언어(`speech`, `SPEECH_LANGUAGES`). "same"이면 답의 글을 그대로 읽고, 언어를 고르면 `speech_guide`로 LLM이
 # 답의 문장마다 그 언어로 옮긴 말을 `[say: ...]`로 붙이게 한다. 화면의 글(대화창, 덱 자막)은 그대로 답의 언어로 두고, 읽을 문장(`sentence`)은
 # 그 번역으로 만든다(`Speech`). 번역이 붙지 않은 문장(이미 그 언어인 문장)은 원문을 읽는다. 쓴 번역은 `translation` 이벤트로 대화창과 덱 화면에도
-# 보내 덱이 자막 아래에 작게 보일 수 있게 한다. 대화창의 `speech_language` 요청으로 바꾸며 `state_dir/llm.json`에 저장되고, 추가 프롬프트처럼
+# 보내 덱이 자막 아래에 작게 보일 수 있게 한다. 대화창의 `speech_language` 요청으로 바꾸며 `state_dir/llm.json`에 저장되고, 캐릭터 카드처럼
 # 이어 가는 대화에는 다음 말에 알림으로 반영한다.
 from __future__ import annotations
 
@@ -44,9 +49,11 @@ import logging
 import os
 import re
 import time
+from typing import AsyncIterator
 
 import websockets
 
+import character
 import llm
 from llm import Provider, ProviderError
 
@@ -65,7 +72,6 @@ MEMORY_GUIDE = (
     "\n\n사용자에 대해 오래 기억해 둘 만한 사실(이름, 취향, 습관, 일정, 부탁, 중요한 사건)을 새로 알게 되면 답 안에 [memo: 짧은 한 문장]을 쓴다. "
     "아래 '기억하고 있는 사실'에 이미 있는 것은 다시 쓰지 않는다. 메모도 화면에 보이지 않고 읽히지 않는다."
 )
-CUSTOM_LIMIT = 8000
 RECENT_LIMIT = 20
 RECENT_CHARS = 300
 MEMORY_LIMIT = 100
@@ -73,6 +79,10 @@ MEMO_LIMIT = 300
 WEB_GUIDE = (
     "\n\n최신 소식, 날씨, 일정, 확인이 필요한 사실처럼 알고 있는 것만으로 답하기 어려우면 웹 검색을 써도 된다. "
     "찾은 내용은 말하듯 짧게 전하고, 링크나 출처를 읽어 주듯 늘어놓지 않는다."
+)
+FORMAT_GUIDE = (
+    "\n\n행동, 표정, 시선 같은 지문을 쓸 때는 *별표 하나로 감싼다*. 지문과 코드 블록(```)은 대화창에만 보이고 기기 화면의 자막과 목소리에서는 빠지므로, "
+    "꼭 전해야 하는 말은 지문이나 코드 밖에도 말로 짧게 쓴다. 강조하려고 별표를 쓰지 않는다."
 )
 SPEECH_LANGUAGES = {"same": "", "korean": "한국어", "japanese": "일본어", "english": "영어"}
 SAY_LIMIT = 600
@@ -236,6 +246,84 @@ class Aside:
         return rest
 
 
+class Narration:
+    """말로 내보낼 글에서 지문(`*...*`)과 코드 블록(```...```)을 뺀다. 대화창에는 그대로 두고, 덱 자막과 TTS 문장에만 쓴다.
+    별표 둘(`**`)은 강조 표시로 보고 기호만 지운다. 닫히지 않은 지문은 줄이 바뀌면 끝난 것으로 본다(별표 하나를 잘못 쓴 답이 통째로 사라지지 않게).
+    뺀 자리는 공백 하나로 남기고(앞에 이미 공백이 있으면 남기지 않는다), 글의 맨 앞 공백은 지운다.
+    조각 경계에 걸친 기호를 위해 끝의 별표와 백틱은 다음 조각까지 들고 있는다."""
+
+    def __init__(self):
+        self.held = ""
+        self.code = False
+        self.narration = False
+        self.last = ""
+
+    def put(self, out: list[str], text: str) -> None:
+        for ch in text:
+            if ch.isspace() and (not self.last or self.last.isspace() and not (ch == "\n" and self.last != "\n")):
+                continue
+            out.append(ch)
+            self.last = ch
+
+    def gap(self, out: list[str]) -> None:
+        if self.last and not self.last.isspace():
+            out.append(" ")
+            self.last = " "
+
+    def feed(self, piece: str) -> str:
+        text, self.held = self.held + piece, ""
+        out: list[str] = []
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch in "`*":
+                run = len(text[i:]) - len(text[i:].lstrip(ch))
+                if i + run == len(text):
+                    self.held = text[i:]
+                    break
+                if ch == "`" and run >= 3:
+                    self.code = not self.code
+                    self.gap(out)
+                elif self.code:
+                    pass
+                elif ch == "*" and run == 1:
+                    self.narration = not self.narration
+                    self.gap(out)
+                elif ch == "`" and not self.narration:
+                    self.put(out, ch * run)
+                i += run
+                continue
+            if self.code:
+                pass
+            elif self.narration:
+                if ch == "\n":
+                    self.narration = False
+                    self.put(out, ch)
+            else:
+                self.put(out, ch)
+            i += 1
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest, self.held = self.held, ""
+        if self.code or self.narration or not rest.strip("*"):
+            return ""
+        return rest
+
+
+NARRATION = re.compile(r"\*[^*\n]*\*")
+
+
+def unnarrated(text: str) -> str:
+    """한 번에 받은 글(번역 태그 안의 말 등)에서 지문을 뺀다."""
+    return " ".join(NARRATION.sub(" ", text).split())
+
+
+async def scripted(text: str) -> AsyncIterator[str]:
+    """정해진 글(첫 메시지)을 LLM 답처럼 흘려보낸다."""
+    yield text
+
+
 class Speech:
     """TTS로 읽을 문장을 정한다. 내놓는 것은 (읽을 문장, 번역이면 그 번역 아니면 None, 그 문장에 해당하는 화면 글)의 목록이다.
     화면 글은 덱이 그 문장을 읽기 시작할 때 자막으로 띄운다.
@@ -271,7 +359,7 @@ class Speech:
         before = self.unpaired if partial else self.unpaired[:-1]
         out: list[tuple[str, str | None, str]] = [(s, None, s) for s in before]
         self.unpaired = []
-        text = speakable(translated)
+        text = speakable(unnarrated(translated))
         if text:
             out.append((text, text, covered))
         return out
@@ -294,8 +382,9 @@ class Chat:
         self.path = os.path.join(state_dir, "chat.json")
         self.memory_path = os.path.join(state_dir, "memory.json")
         self.memory: list[dict] = self.load_memory()
-        self.custom_path = os.path.join(state_dir, "custom-prompt.txt")
-        self.custom = self.load_custom()
+        self.state_dir = state_dir
+        self.character = character.load(state_dir)
+        self.lore: dict[str, character.Lore] = {}
         self.llm_path = os.path.join(state_dir, "llm.json")
         self.clients: set = set()
         self.stages: set = set()
@@ -310,7 +399,9 @@ class Chat:
         self.providers: dict[str, Provider] = {name: llm.create(name, opts or {}, state_dir, self.prompt) for name, opts in configured.items()}
         saved = self.load_llm()
         default = config.get("default") or {}
-        self.versions = {"custom": 0, "forget": 0, "speech": 0, **(saved.get("versions") or {})}
+        versions = saved.get("versions") or {}
+        self.versions = {"forget": 0, "speech": 0, **versions, "card": versions.get("card", versions.get("custom", 0))}
+        self.versions.pop("custom", None)
         self.applied: dict[str, dict] = saved.get("applied") or {}
         self.speech = saved.get("speech") if saved.get("speech") in SPEECH_LANGUAGES else "same"
         self.active = ""
@@ -360,10 +451,14 @@ class Chat:
             log.warning("llm: %s", e)
 
     def prompt(self, fresh: bool) -> str:
-        """시스템 프롬프트: 기본 설정, 추가 프롬프트, 태그 규칙, 음성 언어 규칙, 기억 규칙, 기억하고 있는 사실.
+        """시스템 프롬프트(고정 영역): 기본 설정, 기술 규칙(태그, 음성 언어, 기억, 웹 검색, 지문과 코드), 캐릭터 카드, 첫 메시지, 기억하고 있는 사실.
         새 대화(`fresh`)면 최근 대화 기록도 붙여, 다른 프로바이더로 바꾼 뒤에도 대화가 이어지게 한다."""
         facts = "\n".join("- " + m["text"] for m in self.memory) or "- (아직 없음)"
-        custom = "\n\n사용자가 정한 추가 설정(위 기본 설정과 겹치면 이쪽을 따른다):\n" + self.custom if self.custom else ""
+        card = self.character["card"]
+        card = ("\n\n<character>\n말투, 성격, 관계, 호칭은 위 기본 설정보다 아래 캐릭터 설정을 따른다. 태그, [say: ...], [memo: ...], 지문 규칙은 그대로 지킨다.\n\n"
+                + card + "\n</character>") if card else ""
+        first = self.character["first_message"]
+        first = "\n\n이 대화는 네가 먼저 다음 말로 시작했다:\n" + first if first else ""
         recent = ""
         if fresh and self.messages:
             lines = []
@@ -372,65 +467,66 @@ class Chat:
                 text = m["text"] if len(m["text"]) <= RECENT_CHARS else m["text"][:RECENT_CHARS] + "..."
                 lines.append("%s: %s" % (who, " ".join(text.split())))
             recent = "\n\n지금까지 나눈 최근 대화(이어서 대화한다):\n" + "\n".join(lines)
-        return self.persona + custom + EMOTION_GUIDE + speech_guide(self.speech) + MEMORY_GUIDE + WEB_GUIDE + "\n\n기억하고 있는 사실:\n" + facts + recent
+        rules = EMOTION_GUIDE + speech_guide(self.speech) + MEMORY_GUIDE + WEB_GUIDE + FORMAT_GUIDE
+        return self.persona + rules + card + first + "\n\n기억하고 있는 사실:\n" + facts + recent
 
     def mark_applied(self, provider: Provider, fresh_only: bool = False, was_fresh: bool = False) -> None:
-        """지금의 추가 프롬프트와 기억 상태가 이 프로바이더의 대화에 들어갔다고 기록한다.
+        """지금의 캐릭터 카드, 기억, 음성 언어 상태가 이 프로바이더의 대화에 들어갔다고 기록한다.
         `fresh_only`면 방금 시스템 프롬프트를 새로 받은 경우(새 대화로 시작했거나(`was_fresh`), 다시 띄울 때마다 받는 프로바이더)에만 기록한다."""
         if fresh_only and not (was_fresh or provider.prompt_on_start):
             return
         self.applied[provider.name] = dict(self.versions)
         self.save_llm()
 
-    def notes_for(self, provider: Provider) -> str:
-        """이 프로바이더의 대화에 아직 알리지 않은 변경(추가 프롬프트, 기억 지우기)을 사용자 말 앞에 붙일 알림으로 만든다."""
-        if provider.fresh() or (provider.prompt_on_start and not provider.alive()):
-            return ""
+    def notes_for(self, provider: Provider) -> list[str]:
+        """이 프로바이더의 대화에 아직 알리지 않은 변경(캐릭터 카드, 기억 지우기, 음성 언어)."""
+        if not provider.alive() and (provider.fresh() or provider.prompt_on_start):
+            return []
         seen = self.applied.get(provider.name, {})
         notes = []
-        if seen.get("custom", 0) < self.versions["custom"]:
-            notes.append("사용자가 추가 설정을 다음과 같이 바꿨다. 이전 추가 설정 대신 이것을 따른다:\n" + self.custom
-                         if self.custom else "사용자가 추가 설정을 지웠다. 이전 추가 설정은 더 따르지 않고 기본 설정대로 한다.")
+        if seen.get("card", seen.get("custom", 0)) < self.versions["card"]:
+            card = self.character["card"]
+            notes.append("사용자가 캐릭터 설정을 다음과 같이 바꿨다. 이전 캐릭터 설정 대신 이것을 따른다:\n" + card
+                         if card else "사용자가 캐릭터 설정을 지웠다. 이전 캐릭터 설정은 더 따르지 않고 기본 설정대로 한다.")
         if seen.get("forget", 0) < self.versions["forget"]:
             notes.append("사용자가 기억을 지웠다. 지금까지 기억해 둔 사실은 모두 잊고, 앞으로 새로 알게 되는 것만 다시 기억한다.")
         if seen.get("speech", 0) < self.versions["speech"]:
             guide = speech_guide(self.speech).strip()
             notes.append("목소리로 읽는 언어가 바뀌었다. 이전 규칙 대신 이것을 따른다:\n" + guide if guide
                          else "이제 목소리는 답의 글을 그대로 읽는다. 앞으로 [say: ...]를 붙이지 않는다.")
-        if not notes:
-            return ""
-        return "[시스템 알림: 사용자에게 보이지 않는다. 아래 변경을 이후 대화에 반영하고, 알림 자체에는 대답하지 않는다]\n" + \
-            "\n\n".join(notes) + "\n\n[사용자의 말]\n"
+        return notes
 
-    def load_custom(self) -> str:
+    def compose(self, provider: Provider, text: str) -> str:
+        """프로바이더에 보낼 이번 턴의 말(동적 영역): 알림, 로어북, 사용자 말, 리마인더 순서."""
+        parts = []
+        notes = self.notes_for(provider)
+        if notes:
+            parts.append("[시스템 알림: 사용자에게 보이지 않는다. 아래 변경을 이후 대화에 반영하고, 알림 자체에는 대답하지 않는다]\n" + "\n\n".join(notes))
+        lore = self.lore.setdefault(provider.name, character.Lore()).pick(self.character["lorebook"], text)
+        if lore:
+            parts.append("[참고 설정: 사용자에게 보이지 않는다. 이번 대화에 어울리면 자연스럽게 반영한다]\n" + "\n".join("- " + c for c in lore))
+        line = ("\n\n".join(parts) + "\n\n[사용자의 말]\n" + text) if parts else text
+        reminder = self.character["reminder"]
+        if reminder:
+            line += "\n\n[리마인더: 사용자에게 보이지 않는다. 대답하지 말고 따른다]\n" + reminder
+        return line
+
+    async def set_character(self, data) -> None:
+        """캐릭터 설정을 바꾸고 저장한다. 답을 만드는 중이면 끝난 뒤에 바꾼다. 카드가 바뀌면 다음 말에 알림으로 붙여 넣는다(`notes_for`)."""
         try:
-            with open(self.custom_path) as f:
-                return f.read().strip()[:CUSTOM_LIMIT]
-        except OSError:
-            return ""
-
-    async def set_custom(self, text: str) -> None:
-        """추가 프롬프트를 바꾸고 저장한다(빈 문자열이면 지운다). 답을 만드는 중이면 끝난 뒤에 바꾼다.
-        프로세스를 다시 띄우지 않고, 다음 말에 알림으로 붙여 넣는다(`notes_for`)."""
-        text = text.strip()[:CUSTOM_LIMIT]
+            data = character.normalize(data)
+        except ValueError as e:
+            await self.broadcast({"type": "error", "id": 0, "text": "character: %s" % e})
+            return
         async with self.turn:
-            if text == self.custom:
-                return
-            self.custom = text
-            if text:
-                tmp = self.custom_path + ".tmp"
-                with open(tmp, "w") as f:
-                    f.write(text + "\n")
-                os.replace(tmp, self.custom_path)
-            else:
-                try:
-                    os.remove(self.custom_path)
-                except FileNotFoundError:
-                    pass
-            self.versions["custom"] += 1
-            self.save_llm()
-            await self.broadcast({"type": "custom_prompt", "text": self.custom})
-            log.info("chat: custom prompt %s (%d chars)", "set" if text else "cleared", len(text))
+            if data["card"] != self.character["card"]:
+                self.versions["card"] += 1
+                self.save_llm()
+            self.character = data
+            character.save(self.state_dir, data)
+            await self.broadcast({"type": "character", **self.character})
+            log.info("chat: character saved (card %d chars, first message %d chars, reminder %d chars, %d lore entries)", len(data["card"]),
+                     len(data["first_message"]), len(data["reminder"]), len(data["lorebook"]))
 
     async def set_speech(self, language: str) -> None:
         """음성 언어를 바꾸고 저장한다("same" 또는 `SPEECH_LANGUAGES`의 언어). 답을 만드는 중이면 끝난 뒤에 바꾸고, 다음 말에 알림으로 붙여 넣는다."""
@@ -535,7 +631,7 @@ class Chat:
         try:
             reply = {"id": self.reply["id"], "text": self.reply["text"]} if self.reply else None
             await ws.send(json.dumps({"type": "history", "messages": self.messages, "reply": reply, "llm": await self.describe_llm(),
-                                      "memory": len(self.memory), "custom_prompt": self.custom, "speech": self.speech}, ensure_ascii=False))
+                                      "memory": len(self.memory), "character": self.character, "speech": self.speech}, ensure_ascii=False))
             async for raw in ws:
                 if not isinstance(raw, str):
                     continue
@@ -552,8 +648,8 @@ class Chat:
                     asyncio.create_task(self.reset())
                 elif kind == "forget":
                     asyncio.create_task(self.forget())
-                elif kind == "custom_prompt" and isinstance(request.get("text"), str):
-                    asyncio.create_task(self.set_custom(request["text"]))
+                elif kind == "character":
+                    asyncio.create_task(self.set_character({k: request.get(k) for k in ("card", "first_message", "reminder", "lorebook")}))
                 elif kind == "voice":
                     (self.voices.add if request.get("on") is True else self.voices.discard)(ws)
                 elif kind == "playback" and isinstance(request.get("id"), int) and isinstance(request.get("index"), int):
@@ -593,62 +689,76 @@ class Chat:
         await self.broadcast({"type": "message", **self.add("user", text)})
         async with self.turn:
             provider = self.llm
-            notes = self.notes_for(provider)
-            reply_id = next(self.ids)
-            self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": "", "user": text, "voice": bool(self.voices)}
-            await self.broadcast({"type": "reply_start", "id": reply_id, "user": text, "voice": bool(self.voices)}, stages=True)
-            speech = Speech(self.speech != "same")
-            tags = Tags()
-            aside = Aside()
-            index = 0
-            started = time.monotonic()
-            first = None
-            ok = False
-            try:
-                async for raw in provider.reply(notes + text):
-                    if first is None:
-                        first = time.monotonic() - started
-                    piece, found, memos, says = tags.feed(raw)
-                    for memo in memos:
-                        if self.remember(memo):
-                            await self.broadcast({"type": "memory", "count": len(self.memory), "text": memo})
-                    if found:
-                        emotion = next((t for t in found if t in EMOTIONS), "")
-                        gesture = next((t for t in found if t in GESTURES), "")
-                        await self.broadcast({"type": "emotion", "id": reply_id, "index": index, "emotion": emotion, "gesture": gesture}, stages=True)
-                    if not self.reply["text"]:
-                        cut = len(piece) - len(piece.lstrip())
-                        piece = piece[cut:]
-                        says = [(max(0, at - cut), said) for at, said in says]
-                    done = 0
-                    for at, said in says:
-                        if at > done:
-                            index = await self.emit(reply_id, piece[done:at], aside.feed(piece[done:at]), speech, index)
-                            done = at
-                        index = await self.speak(reply_id, speech.say(said), index)
-                    if piece[done:]:
-                        index = await self.emit(reply_id, piece[done:], aside.feed(piece[done:]), speech, index)
-                rest = tags.flush()
-                index = await self.emit(reply_id, rest, aside.feed(rest) + aside.flush(), speech, index)
-                index = await self.speak(reply_id, speech.flush(), index)
-                ok = True
-            except ProviderError as e:
-                log.warning("llm: %s", e)
-                await self.broadcast({"type": "error", "id": reply_id, "text": str(e)})
-            except Exception as e:
-                log.exception("llm failed")
-                await self.broadcast({"type": "error", "id": reply_id, "text": "assistant error: %s" % e})
-            finally:
-                answer = self.reply["text"].strip()
-                self.reply = None
-                if ok:
-                    self.mark_applied(provider)
-                if answer:
-                    message = self.add("assistant", answer, reply_id)
-                    await self.broadcast({"type": "message", **message})
-                await self.broadcast({"type": "reply_end", "id": reply_id, "lines": index}, stages=True)
-                log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name, len(answer), first or 0,
-                         time.monotonic() - started, " (with notes)" if notes else "")
+            line = self.compose(provider, text)
+            await self.respond(provider.reply(line), text, provider, line != text)
+
+    async def greet(self) -> None:
+        """캐릭터가 첫 메시지로 먼저 말을 건다(대화를 초기화한 뒤, `self.turn`을 잡은 채 부른다). 첫 메시지가 없으면 아무것도 하지 않는다."""
+        first = self.character["first_message"]
+        if first:
+            await self.respond(scripted(first), "", None, False)
+
+    async def respond(self, stream: AsyncIterator[str], user: str, provider: Provider | None, noted: bool) -> None:
+        """답 하나를 만들어 내보낸다: 글자 조각은 대화창에, 지문·코드·출처를 뺀 글은 덱 자막과 TTS 문장으로. `self.turn`을 잡은 채 부른다.
+        `provider`가 None이면 LLM이 아니라 정해진 글(첫 메시지)을 같은 길로 내보낸다."""
+        reply_id = next(self.ids)
+        voice = bool(self.voices)
+        self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": "", "user": user, "voice": voice}
+        await self.broadcast({"type": "reply_start", "id": reply_id, "user": user, "voice": voice}, stages=True)
+        speech = Speech(self.speech != "same")
+        tags = Tags()
+        aside = Aside()
+        narration = Narration()
+        spoken = lambda part: narration.feed(aside.feed(part))
+        index = 0
+        started = time.monotonic()
+        first = None
+        ok = False
+        try:
+            async for raw in stream:
+                if first is None:
+                    first = time.monotonic() - started
+                piece, found, memos, says = tags.feed(raw)
+                for memo in memos:
+                    if self.remember(memo):
+                        await self.broadcast({"type": "memory", "count": len(self.memory), "text": memo})
+                if found:
+                    emotion = next((t for t in found if t in EMOTIONS), "")
+                    gesture = next((t for t in found if t in GESTURES), "")
+                    await self.broadcast({"type": "emotion", "id": reply_id, "index": index, "emotion": emotion, "gesture": gesture}, stages=True)
+                if not self.reply["text"]:
+                    cut = len(piece) - len(piece.lstrip())
+                    piece = piece[cut:]
+                    says = [(max(0, at - cut), said) for at, said in says]
+                done = 0
+                for at, said in says:
+                    if at > done:
+                        index = await self.emit(reply_id, piece[done:at], spoken(piece[done:at]), speech, index)
+                        done = at
+                    index = await self.speak(reply_id, speech.say(said), index)
+                if piece[done:]:
+                    index = await self.emit(reply_id, piece[done:], spoken(piece[done:]), speech, index)
+            rest = tags.flush()
+            index = await self.emit(reply_id, rest, narration.feed(aside.feed(rest) + aside.flush()) + narration.flush(), speech, index)
+            index = await self.speak(reply_id, speech.flush(), index)
+            ok = True
+        except ProviderError as e:
+            log.warning("llm: %s", e)
+            await self.broadcast({"type": "error", "id": reply_id, "text": str(e)})
+        except Exception as e:
+            log.exception("llm failed")
+            await self.broadcast({"type": "error", "id": reply_id, "text": "assistant error: %s" % e})
+        finally:
+            answer = self.reply["text"].strip()
+            self.reply = None
+            if ok and provider:
+                self.mark_applied(provider)
+            if answer:
+                message = self.add("assistant", answer, reply_id)
+                await self.broadcast({"type": "message", **message})
+            await self.broadcast({"type": "reply_end", "id": reply_id, "lines": index}, stages=True)
+            log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name if provider else "first message", len(answer),
+                     first or 0, time.monotonic() - started, " (with notes, lore or reminder)" if noted else "")
 
     async def emit(self, reply_id: int, piece: str, spoken: str, speech: Speech, index: int) -> int:
         """답 조각을 내보낸다: 전체(`piece`)는 대화창에, 말로 내보낼 부분(`spoken`, 출처 목록을 뺀 것)은 덱 자막과 TTS 문장으로. 다음 문장 번호를 돌려준다."""
@@ -685,10 +795,11 @@ class Chat:
             log.info("memory: forgotten")
 
     async def reset(self) -> None:
-        """대화를 처음부터 다시 시작한다. 모든 프로바이더의 세션을 지우고, 쓰는 프로바이더는 새 대화로 다시 띄운다."""
+        """대화를 처음부터 다시 시작한다. 모든 프로바이더의 세션을 지우고, 쓰는 프로바이더는 새 대화로 다시 띄운 뒤, 캐릭터가 첫 메시지로 먼저 말을 건다."""
         async with self.turn:
             self.messages = []
             self.save()
+            self.lore = {}
             for name, provider in self.providers.items():
                 if name != self.active:
                     await provider.forget_session()
@@ -699,3 +810,4 @@ class Chat:
                 log.warning("llm: %s", e)
             await self.broadcast({"type": "reset"})
             log.info("chat: conversation reset")
+            await self.greet()

@@ -511,8 +511,15 @@ function clock(t) {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function richText(text) {
+  return text.split(/(```[\s\S]*?(?:```|$))/).flatMap((part) => {
+    if (part.startsWith("```")) return h("pre", {}, part.replace(/^```[^\n]*\n?/, "").replace(/```$/, "").replace(/\n$/, ""));
+    return part.split(/(\*[^*\n]+\*)/).map((s) => /^\*[^*\n]+\*$/.test(s) ? h("em", { class: "narration" }, s.slice(1, -1)) : s.replace(/\*\*/g, ""));
+  });
+}
+
 function bubble(role, text, time, pending) {
-  return h("div", { class: "msg " + role + (pending ? " pending" : "") }, text, time ? h("time", {}, clock(time)) : null);
+  return h("div", { class: "msg " + role + (pending ? " pending" : "") }, role === "assistant" ? richText(text) : text, time ? h("time", {}, clock(time)) : null);
 }
 
 function drawAssistant(a) {
@@ -552,9 +559,41 @@ function drawAssistant(a) {
   drawPrefs(a);
 }
 
-const filled = { llm: null, prompt: null, speech: null };
-const pending = { llm: null, prompt: null, speech: null };
-const PROMPT_LIMIT = 8000;
+const filled = { llm: null, character: null, speech: null };
+const pending = { llm: null, character: null, speech: null };
+const CHAR_LIMITS = { card: 16000, first_message: 2000, reminder: 1000 };
+const CHAR_LABELS = { card: "캐릭터 카드", first_message: "첫 메시지", reminder: "리마인더" };
+const CHAR_BOXES = ["a-card", "a-first", "a-reminder", "a-lore"];
+
+function serverCharacter(a) {
+  const c = a.character || {};
+  return { card: c.card || "", first_message: c.first_message || "", reminder: c.reminder || "", lorebook: c.lorebook || [] };
+}
+
+function fillCharacter(c) {
+  $("a-card").value = c.card;
+  $("a-first").value = c.first_message;
+  $("a-reminder").value = c.reminder;
+  $("a-lore").value = c.lorebook.length ? JSON.stringify(c.lorebook, null, 2) : "";
+}
+
+function characterSnapshot() {
+  return CHAR_BOXES.map((id) => $(id).value).join("\u0000");
+}
+
+function formCharacter() {
+  let lorebook = [];
+  const raw = $("a-lore").value.trim();
+  if (raw) {
+    try {
+      lorebook = JSON.parse(raw);
+    } catch (err) {
+      return { error: "로어북 JSON을 읽을 수 없습니다(" + err.message + ")" };
+    }
+    if (!Array.isArray(lorebook)) return { error: "로어북은 JSON 배열이어야 합니다" };
+  }
+  return { value: { card: $("a-card").value.trim(), first_message: $("a-first").value.trim(), reminder: $("a-reminder").value.trim(), lorebook } };
+}
 
 function choiceOf(llm, name) {
   return (llm.providers || []).find((p) => p.name === name) || { name, label: name, models: [], efforts: [] };
@@ -583,7 +622,7 @@ function llmFields() {
 
 function drawPrefs(a) {
   const llm = a.llm || {};
-  for (const k of ["llm", "prompt", "speech"]) if (pending[k] && a.settled !== pending[k].settled) {
+  for (const k of ["llm", "character", "speech"]) if (pending[k] && a.settled !== pending[k].settled) {
     if (!a.error || a.error === pending[k].error) filled[k] = null;
     pending[k] = null;
   }
@@ -598,19 +637,23 @@ function drawPrefs(a) {
   for (const id of ["a-provider", "a-model", "a-effort"]) $(id).disabled = !a.connected || !!pending.llm;
   $("a-llm-apply").disabled = !a.connected || !!pending.llm || !llmChanged;
 
-  const box = $("a-prompt");
-  if (filled.prompt === null || box.value === filled.prompt) {
-    box.value = a.custom_prompt || "";
-    filled.prompt = box.value;
+  const sc = serverCharacter(a);
+  const st = JSON.stringify(sc);
+  if (filled.character === null || characterSnapshot() === filled.character.snap) {
+    fillCharacter(sc);
+    filled.character = { snap: characterSnapshot(), server: st };
   }
-  const edited = box.value.trim() !== (a.custom_prompt || "");
-  const length = box.value.trim().length;
-  $("a-prompt-note").textContent = (pending.prompt ? "저장하는 중입니다... · " : "")
-    + (filled.prompt !== (a.custom_prompt || "") ? "다른 곳에서 서버 값이 바뀌었습니다(되돌리기로 불러오기) · " : edited ? "저장하지 않은 변경이 있습니다 · " : "")
-    + length + " / " + PROMPT_LIMIT + "자";
-  box.disabled = !a.connected || !!pending.prompt;
-  $("a-prompt-save").disabled = !a.connected || !!pending.prompt || !edited || length > PROMPT_LIMIT;
-  $("a-prompt-revert").disabled = !!pending.prompt || box.value === (a.custom_prompt || "");
+  const edited = characterSnapshot() !== filled.character.snap;
+  const form = formCharacter();
+  const over = Object.entries(CHAR_LIMITS).filter(([k, limit]) => form.value && form.value[k].length > limit).map(([k]) => CHAR_LABELS[k]);
+  const problem = form.error || (over.length ? over.join(", ") + " 글자 수가 한도를 넘었습니다" : "");
+  $("a-char-note").textContent = (pending.character ? "저장하는 중입니다... · " : "")
+    + (filled.character.server !== st ? "다른 곳에서 서버 값이 바뀌었습니다(되돌리기로 불러오기) · " : edited ? "저장하지 않은 변경이 있습니다 · " : "")
+    + (problem ? problem + " · " : "")
+    + "카드 " + $("a-card").value.trim().length + " / " + CHAR_LIMITS.card + "자 · 로어북 " + (form.value ? form.value.lorebook.length : "?") + "개";
+  for (const id of CHAR_BOXES) $(id).disabled = !a.connected || !!pending.character;
+  $("a-char-save").disabled = !a.connected || !!pending.character || !edited || !!problem;
+  $("a-char-revert").disabled = !!pending.character || !edited && filled.character.server === st;
 }
 
 $("a-prefs-open").onclick = () => {
@@ -626,7 +669,7 @@ $("a-provider").onchange = () => {
   drawPrefs(assistant);
 };
 $("a-model").onchange = $("a-effort").onchange = () => assistant && drawPrefs(assistant);
-$("a-prompt").oninput = () => assistant && drawPrefs(assistant);
+for (const id of CHAR_BOXES) $(id).oninput = () => assistant && drawPrefs(assistant);
 $("a-llm").onsubmit = async (e) => {
   e.preventDefault();
   if (!assistant) return;
@@ -641,21 +684,23 @@ $("a-llm").onsubmit = async (e) => {
     toast(err.message, true);
   }
 };
-$("a-custom").onsubmit = async (e) => {
+$("a-char").onsubmit = async (e) => {
   e.preventDefault();
   if (!assistant) return;
-  pending.prompt = { settled: assistant.settled, error: assistant.error };
+  const form = formCharacter();
+  if (form.error) return toast(form.error, true);
+  pending.character = { settled: assistant.settled, error: assistant.error };
   drawPrefs(assistant);
   try {
-    await call("POST", "/api/assistant/prompt", { text: $("a-prompt").value });
+    await call("POST", "/api/assistant/character", form.value);
   } catch (err) {
-    pending.prompt = null;
+    pending.character = null;
     drawPrefs(assistant);
     toast(err.message, true);
   }
 };
-$("a-prompt-revert").onclick = () => {
-  filled.prompt = null;
+$("a-char-revert").onclick = () => {
+  filled.character = null;
   if (assistant) drawPrefs(assistant);
 };
 $("a-speech").onchange = async () => {

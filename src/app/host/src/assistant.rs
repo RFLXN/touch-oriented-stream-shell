@@ -9,8 +9,8 @@
 //! 덱에서 받은 토큰은 파일에 쓰지 않고 메모리에만 두므로, 커넥터를 다시 띄우면 덱에 다시 붙을 때까지 기다린다. 직접 넣은 설정이 늘 우선하며,
 //! 서버 주소를 비워 저장하면 직접 넣은 설정을 지우고 덱에서 받은 정보로 돌아간다. 여러 덱이 서로 다른 정보를 주면 마지막에 받은 것을 쓴다.
 //!
-//! 어시스턴트 설정(추가 프롬프트, 프로바이더·모델·생각 깊이)은 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 똑같이 적용된다.
-//! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`custom_prompt`, `llm_config`, `speech_language`), 서버가 알려 준 지금 값을 보여 준다.
+//! 어시스턴트 설정(캐릭터, 프로바이더·모델·생각 깊이, 음성 언어)은 이 PC가 아니라 서버에 저장되어 모든 대화창과 덱에 똑같이 적용된다.
+//! 웹 콘솔은 이 모듈을 거쳐 서버에 바꿔 달라고 요청만 하고(`character`, `llm_config`, `speech_language`), 서버가 알려 준 지금 값을 보여 준다.
 //!
 //! 백그라운드 스레드 하나가 서버에 붙어 있다가 끊기면 3초 뒤 다시 붙는다. 받은 대화는 메모리에만 들고 있다가(서버가 기록을 갖고 있어
 //! 다시 붙으면 `history`로 받는다) 웹 콘솔이 가져간다. 웹 콘솔은 `version`을 주고 바뀔 때까지 기다리는 방식(롱 폴링)으로 가져간다.
@@ -35,8 +35,14 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(100);
 /// 한 번에 보낼 수 있는 말의 길이(서버 한도와 같다)
 const TEXT_LIMIT: usize = 4000;
-/// 추가 프롬프트의 최대 길이(서버 한도와 같다)
-const CUSTOM_LIMIT: usize = 8000;
+/// 캐릭터 설정의 한도(서버의 `character.py`와 같다): 카드, 첫 메시지, 리마인더 글자 수, 로어북 항목 수, 항목 내용 글자 수, 항목의 키워드 수와 길이
+const CARD_LIMIT: usize = 16000;
+const FIRST_LIMIT: usize = 2000;
+const REMINDER_LIMIT: usize = 1000;
+const LORE_ENTRIES: usize = 64;
+const LORE_CONTENT: usize = 2000;
+const LORE_KEYWORDS: usize = 32;
+const KEYWORD_LIMIT: usize = 40;
 /// 서버가 받는 음성 언어(`speech_language`)
 const SPEECH_LANGUAGES: [&str; 4] = ["same", "korean", "japanese", "english"];
 
@@ -82,8 +88,8 @@ struct State {
     llm: Value,
     /// 서버가 기억하고 있는 사실 수
     memory: u64,
-    /// 서버에 저장된 추가 프롬프트(캐릭터 설정 등)
-    custom_prompt: String,
+    /// 서버에 저장된 캐릭터 설정(`card`, `first_message`, `reminder`, `lorebook`)
+    character: Value,
     /// 서버의 음성 언어("same", "korean", "japanese", "english")
     speech: String,
     /// 이 PC가 문장을 목소리로 읽는지(음성 모델을 불러 둔 동안). 접속할 때와 바뀔 때 서버에 알린다
@@ -220,7 +226,7 @@ impl Assistant {
                 s.messages = e["messages"].as_array().cloned().unwrap_or_default();
                 s.llm = e["llm"].clone();
                 s.memory = e["memory"].as_u64().unwrap_or(0);
-                s.custom_prompt = e["custom_prompt"].as_str().unwrap_or_default().to_string();
+                s.character = e["character"].clone();
                 s.speech = e["speech"].as_str().unwrap_or("same").to_string();
                 s.reply = e["reply"]["id"].as_u64().map(|id| (id, e["reply"]["text"].as_str().unwrap_or_default().to_string()));
             }),
@@ -261,8 +267,8 @@ impl Assistant {
                 s.llm = e.clone();
                 s.settled += 1;
             }),
-            "custom_prompt" => self.update(|s| {
-                s.custom_prompt = e["text"].as_str().unwrap_or_default().to_string();
+            "character" => self.update(|s| {
+                s.character = json!({ "card": e["card"], "first_message": e["first_message"], "reminder": e["reminder"], "lorebook": e["lorebook"] });
                 s.settled += 1;
             }),
             "speech" => self.update(|s| {
@@ -304,7 +310,7 @@ impl Assistant {
             "error": s.error,
             "llm": s.llm,
             "memory": s.memory,
-            "custom_prompt": s.custom_prompt,
+            "character": s.character,
             "speech": s.speech,
             "settled": s.settled,
             "messages": s.messages,
@@ -363,9 +369,9 @@ impl Assistant {
         }
     }
 
-    /// 서버의 추가 프롬프트(캐릭터 설정 등)를 바꾼다. 빈 문자열이면 지운다. 모든 대화에 다음 답부터 적용된다.
-    pub fn set_custom_prompt(&self, text: &str) -> Result<(), String> {
-        self.send(custom_prompt_request(text)?)
+    /// 서버의 캐릭터 설정(카드, 첫 메시지, 리마인더, 로어북)을 통째로 바꾼다. 모든 대화에 다음 말부터 적용된다.
+    pub fn set_character(&self, character: &Value) -> Result<(), String> {
+        self.send(character_request(character)?)
     }
 
     /// 서버의 음성 언어를 바꾼다: "same"(답의 글 그대로 읽기), "korean", "japanese", "english"(그 언어로 옮겨 읽기).
@@ -436,13 +442,66 @@ impl Assistant {
     }
 }
 
-/// 추가 프롬프트를 바꾸는 요청. 길이가 서버 한도를 넘으면 Err.
-fn custom_prompt_request(text: &str) -> Result<Value, String> {
-    let text = text.trim();
-    if text.chars().count() > CUSTOM_LIMIT {
-        return Err(format!("추가 프롬프트는 {CUSTOM_LIMIT}자까지 쓸 수 있습니다"));
+/// 캐릭터 설정을 바꾸는 요청. 글은 앞뒤 공백을 지우고, 로어북 키워드는 목록이나 쉼표로 나눈 글을 받는다. 한도를 넘거나 모양이 틀리면 Err.
+fn character_request(c: &Value) -> Result<Value, String> {
+    let text = |key: &str, limit: usize, label: &str| -> Result<String, String> {
+        let v = match &c[key] {
+            Value::Null => "",
+            Value::String(s) => s.trim(),
+            _ => return Err(format!("{label}은(는) 글이어야 합니다")),
+        };
+        if v.chars().count() > limit {
+            return Err(format!("{label}은(는) {limit}자까지 쓸 수 있습니다"));
+        }
+        Ok(v.to_string())
+    };
+    let entries = match &c["lorebook"] {
+        Value::Null => vec![],
+        Value::Array(a) => a.clone(),
+        _ => return Err("로어북은 항목 목록(JSON 배열)이어야 합니다".into()),
+    };
+    if entries.len() > LORE_ENTRIES {
+        return Err(format!("로어북 항목은 {LORE_ENTRIES}개까지 넣을 수 있습니다"));
     }
-    Ok(json!({ "type": "custom_prompt", "text": text }))
+    let mut lorebook = Vec::new();
+    for (n, e) in entries.iter().enumerate().map(|(i, e)| (i + 1, e)) {
+        if !e.is_object() {
+            return Err(format!("로어북 {n}번 항목은 객체여야 합니다"));
+        }
+        let keywords: Vec<String> = match &e["keywords"] {
+            Value::String(s) => s.split(',').map(|k| k.trim().to_string()).collect(),
+            Value::Array(a) => a.iter().map(|k| k.as_str().map(|k| k.trim().to_string()).ok_or(format!("로어북 {n}번 항목의 키워드는 글이어야 합니다"))).collect::<Result<_, _>>()?,
+            _ => vec![],
+        };
+        let mut seen = Vec::new();
+        for k in keywords.into_iter().filter(|k| !k.is_empty()) {
+            if !seen.contains(&k) {
+                seen.push(k);
+            }
+        }
+        if seen.is_empty() {
+            return Err(format!("로어북 {n}번 항목에 키워드가 없습니다"));
+        }
+        if seen.len() > LORE_KEYWORDS || seen.iter().any(|k| k.chars().count() > KEYWORD_LIMIT) {
+            return Err(format!("로어북 {n}번 항목의 키워드는 {KEYWORD_LIMIT}자 이하로 {LORE_KEYWORDS}개까지 넣을 수 있습니다"));
+        }
+        let content = e["content"].as_str().unwrap_or_default().trim().to_string();
+        if content.is_empty() {
+            return Err(format!("로어북 {n}번 항목에 내용이 없습니다"));
+        }
+        if content.chars().count() > LORE_CONTENT {
+            return Err(format!("로어북 {n}번 항목의 내용은 {LORE_CONTENT}자까지 쓸 수 있습니다"));
+        }
+        let id = e["id"].as_str().unwrap_or_default().trim().chars().take(64).collect::<String>();
+        lorebook.push(json!({ "id": id, "keywords": seen, "content": content }));
+    }
+    Ok(json!({
+        "type": "character",
+        "card": text("card", CARD_LIMIT, "캐릭터 카드")?,
+        "first_message": text("first_message", FIRST_LIMIT, "첫 메시지")?,
+        "reminder": text("reminder", REMINDER_LIMIT, "리마인더")?,
+        "lorebook": lorebook,
+    }))
 }
 
 /// LLM 설정을 바꾸는 요청. `llm`은 서버가 알려 준 지금 설정과 선택지(`providers`)다.
@@ -515,11 +574,16 @@ mod tests {
     }
 
     #[test]
-    fn custom_prompt_request_trims_and_limits() {
-        assert_eq!(custom_prompt_request("  hi \n").unwrap(), json!({ "type": "custom_prompt", "text": "hi" }));
-        assert_eq!(custom_prompt_request("").unwrap()["text"], "");
-        assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT)).is_ok());
-        assert!(custom_prompt_request(&"가".repeat(CUSTOM_LIMIT + 1)).is_err());
+    fn character_request_trims_checks_and_limits() {
+        let r = character_request(&json!({ "card": " c \n", "lorebook": [{ "id": "food", "keywords": "소바, 저녁, 소바", "content": " 국수 " }] })).unwrap();
+        assert_eq!(r, json!({ "type": "character", "card": "c", "first_message": "", "reminder": "", "lorebook": [{ "id": "food", "keywords": ["소바", "저녁"], "content": "국수" }] }));
+        assert!(character_request(&json!({ "card": "가".repeat(CARD_LIMIT) })).is_ok());
+        assert!(character_request(&json!({ "card": "가".repeat(CARD_LIMIT + 1) })).is_err());
+        assert!(character_request(&json!({ "reminder": "가".repeat(REMINDER_LIMIT + 1) })).is_err());
+        assert!(character_request(&json!({ "lorebook": [{ "keywords": [], "content": "x" }] })).is_err());
+        assert!(character_request(&json!({ "lorebook": [{ "keywords": ["a"], "content": "" }] })).is_err());
+        assert!(character_request(&json!({ "lorebook": {} })).is_err());
+        assert!(character_request(&json!({ "card": 3 })).is_err());
     }
 
     fn assistant(name: &str) -> Assistant {

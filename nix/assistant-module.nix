@@ -100,7 +100,7 @@ in
       persona = lib.mkOption {
         type = lib.types.nullOr lib.types.lines;
         default = null;
-        description = "Base system prompt (null: a short built-in one). The user's extra prompt (character settings) is not set here: it is changed from the chat window and kept in the state directory. Stored in the Nix store, so keep secrets out.";
+        description = "Base system prompt (null: a short built-in one). The character (card, first message, reminder, lorebook) is not set here: it is changed from the chat window and kept in the state directory. Stored in the Nix store, so keep secrets out.";
       };
       default = {
         provider = lib.mkOption {

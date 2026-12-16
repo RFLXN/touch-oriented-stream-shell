@@ -18,10 +18,12 @@
 #
 # 대화창(`role` "console", toss-connector). 대화는 하나이고 접속한 모든 대화창이 같은 대화를 본다.
 #   대화창 -> 서버  {"type":"say","text":".."}             사용자 말(최대 4000자). 답을 만드는 중이면 차례를 기다린다
-#                   {"type":"reset"}                       대화를 처음부터 다시 시작한다(기록과 LLM 세션을 지운다. 기억은 남는다)
+#                   {"type":"reset"}                       대화를 처음부터 다시 시작한다(기록과 LLM 세션을 지운다. 기억은 남는다).
+#                                                          첫 메시지가 있으면 이어서 캐릭터가 그 말로 먼저 답한다(보통 답과 같은 reply_start~reply_end, `user`는 "")
 #                   {"type":"forget"}                      기억한 사실을 모두 지운다(대화 맥락은 남는다)
-#                   {"type":"custom_prompt","text":".."}   추가 프롬프트(캐릭터 설정 등, 최대 8000자)를 바꾼다. 빈 문자열이면 지운다.
-#                                                          서버에 저장되어 모든 대화창과 대화에 똑같이 적용되며 다음 답부터 쓴다(`chat.py`)
+#                   {"type":"character","card":"..","first_message":"..","reminder":"..","lorebook":[{"id":"..","keywords":[".."],"content":".."}]}
+#                                                          캐릭터 설정을 통째로 바꾼다(`character.py`: 카드 16000자, 첫 메시지 2000자, 리마인더 1000자,
+#                                                          로어북 64개까지). 서버에 저장되어 모든 대화창과 대화에 똑같이 적용된다. 잘못되면 `error`로 알린다
 #                   {"type":"llm_config","provider":"agy","model":"..","effort":"low"}
 #                                                          쓸 프로바이더, 모델, 생각 깊이를 바꾼다(빠진 값은 유지). 서버에 저장되어 모든 대화창에 적용된다
 #                   {"type":"speech_language","language":"same"|"korean"|"japanese"|"english"}
@@ -32,7 +34,7 @@
 #                   {"type":"playback","id":..,"index":..,"state":"start"|"end"}
 #                                                          그 문장의 소리가 실제로 나기 시작했다/끝났다(덱 화면에 그대로 전한다)
 #   서버 -> 대화창  {"type":"history","messages":[..],"reply":{"id","text"}|null,"llm":<아래 llm 형식>,"memory":<기억한 사실 수>,
-#                    "custom_prompt":"<추가 프롬프트>","speech":"<음성 언어>"}
+#                    "character":<아래 character 형식>,"speech":"<음성 언어>"}
 #                                                          접속 직후 한 번. `messages`는 최근 대화(아래 message 형식), `reply`는 만들고 있는 답
 #                   {"type":"message","id":..,"role":"user"|"assistant","text":"..","time":<유닉스 초>}
 #                                                          대화 기록에 한 줄이 더해졌다(사용자 말은 받자마자, 답은 다 만든 뒤)
@@ -41,7 +43,7 @@
 #                                                          `voice`는 목소리로 읽는 대화창이 있는지
 #                   {"type":"reply","id":..,"delta":".."}  답의 글자 조각
 #                   {"type":"sentence","id":..,"index":..,"text":".."}
-#                                                          답에서 끝난 문장 하나(0부터 차례로). 링크, 마크다운 기호, 이모지를 지운 읽을 문장이다(TTS용).
+#                                                          답에서 끝난 문장 하나(0부터 차례로). 지문, 코드 블록, 링크, 마크다운 기호, 이모지를 지운 읽을 문장이다(TTS용).
 #                                                          음성 언어를 골랐으면 그 언어로 옮긴 말이다(이미 그 언어인 문장은 원문)
 #                   {"type":"translation","id":..,"index":..,"text":".."}
 #                                                          같은 `index`의 `sentence`가 번역이다(덱 화면에도 보낸다)
@@ -51,7 +53,7 @@
 #                   {"type":"emotion","id":..,"index":..,"emotion":"happy"|..|"","gesture":"nod"|..|""}
 #                                                          답에 감정·동작 태그가 나왔다(`chat.py`). `index`는 태그 뒤에 처음 끝나는 문장 번호
 #                   {"type":"memory","count":..,"text":".."} 기억한 사실이 늘었다(`text`가 새 사실) 또는 지워졌다(`count` 0, `text` "")
-#                   {"type":"custom_prompt","text":".."}   추가 프롬프트가 바뀌었다(모든 대화창에 보낸다)
+#                   {"type":"character",..}                캐릭터 설정이 바뀌었다(요청과 같은 형식, 모든 대화창에 보낸다)
 #                   {"type":"llm","provider":"..","model":"..","effort":"..","providers":[{"name","label","efforts":[..],"models":[..]}]}
 #                                                          LLM 설정이 바뀌었다. `providers`는 고를 수 있는 프로바이더와 각자의 생각 깊이·모델 목록
 #                   {"type":"reset"}                       대화가 지워졌다
@@ -67,11 +69,11 @@
 #               {"type":"playback","id":..,"index":..,"state":"start"|"end"}
 #                                                          대화창이 알린 재생 시작·끝. 목소리로 읽는 답이면 덱은 `line`을 이 시작에 맞춰 띄우고,
 #                                                          마지막 줄의 재생이 끝나면 자막을 닫는다
-#               `reply`는 태그와 메모를 지운 답의 글 조각이다(덱이 자막으로 보여 준다). 대화창과 따로 보내며, 답 끝의 출처 목록
+#               `reply`는 태그와 메모를 지운 답의 글 조각이다(덱이 자막으로 보여 준다). 대화창과 따로 보내며, 지문(`*...*`), 코드 블록, 답 끝의 출처 목록
 #               (`Sources:`나 `출처:`로 시작하는 줄부터)은 빼고 말로 읽을 부분만 담는다. 접속 직후의 `text`도 같다
 #               감정은 neutral, happy, sad, angry, surprised, love, excited, gloomy, shy, thinking, 동작은 nod, shake, tilt, bounce다
 #
-# 토큰은 파일로 받는다(`--token-file`, Nix 스토어에 넣지 않기 위해). 영상은 저장하지 않는다. 대화 기록, 기억, 추가 프롬프트, LLM 설정과 세션은
+# 토큰은 파일로 받는다(`--token-file`, Nix 스토어에 넣지 않기 위해). 영상은 저장하지 않는다. 대화 기록, 기억, 캐릭터 설정, LLM 설정과 세션은
 # `--state-dir`에 남는다. 대화는 `--llm-config`를 줄 때만 켜진다(없으면 대화창과 덱 화면 접속을 거절한다). 설정 파일 형식:
 #   {"providers": {"claude-code": {"binary": "/path/claude", "token_file": "..."}, "agy": {"binary": "/path/agy"}},
 #    "default": {"provider": "claude-code", "model": "claude-sonnet-5-5", "effort": "low"}}
@@ -91,9 +93,9 @@ from faces import Detector, serve_deck
 
 HELLO_TIMEOUT_S = 5.0
 DEFAULT_PERSONA = (
-    "너는 사용자의 책상 위에 놓인 작은 기기 화면에 사는 어시스턴트 캐릭터다. "
-    "네 답은 음성으로 읽히므로 마크다운, 목록, 코드 블록, 이모지를 쓰지 말고 말하듯 짧게 답한다(보통 한두 문장). "
-    "사용자가 쓴 언어(한국어, 일본어, 영어)로 답한다."
+    "너는 사용자의 책상 위에 놓인 작은 기기 화면에 사는 캐릭터이고, 사용자와 편하게 대화한다. "
+    "네 답은 대화창에 글로 보이고, 기기 화면에 자막으로 뜨며, 목소리로 읽힌다. 그러니 말하듯 쓰고, 목록, 표, 제목 같은 마크다운과 이모지는 꼭 필요할 때만 쓴다. "
+    "사용자가 쓴 언어(한국어, 일본어, 영어)로 답한다. 캐릭터 설정이 따로 없으면 보통 한두 문장으로 짧게 답한다."
 )
 
 log = logging.getLogger("toss-assistant")
@@ -137,7 +139,7 @@ async def main():
     parser.add_argument("--state-dir", default=".", help="folder for the chat history and LLM session")
     parser.add_argument("--llm-config", help="JSON file naming the LLM providers for chat and the first choice (without it chat is disabled)")
     parser.add_argument("--persona-file", help="base system prompt for the assistant (default: a short built-in one). "
-                        "The user's extra prompt (character settings) is set from the chat window and kept in the state dir")
+                        "The character (card, first message, reminder, lorebook) is set from the chat window and kept in the state dir")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     with open(args.token_file) as f:

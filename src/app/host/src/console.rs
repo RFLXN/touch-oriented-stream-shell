@@ -45,7 +45,7 @@
 //!   POST   /api/spotify/clear              Spotify 로그인 결과 지우기
 //!   (금고 요청은 덱이 화면에서 허용 여부를 묻는 동안 최대 1분쯤 응답이 늦어질 수 있다. 연결된 덱의 금고 상태는 state.vault)
 //!   GET    /api/assistant[?since=<버전>]    어시스턴트 대화창 상태(`assistant.rs`): 접속 설정, 연결 여부, 최근 대화, 만들고 있는 답,
-//!                                          서버의 LLM 설정과 선택지(`llm`), 추가 프롬프트(`custom_prompt`), 음성 언어(`speech`), 기억한 사실 수(`memory`).
+//!                                          서버의 LLM 설정과 선택지(`llm`), 캐릭터 설정(`character`), 음성 언어(`speech`), 기억한 사실 수(`memory`).
 //!                                          접속 정보의 출처(`source`: "manual" 직접 넣음, "deck" 덱에서 받음), 덱에서 받은 정보(`deck`: 덱 이름과 서버 주소),
 //!                                          직접 넣은 서버 주소(`manual_server`). 토큰은 돌려주지 않는다.
 //!                                          `since`가 지금 버전과 같으면 바뀌거나 8초가 지날 때까지 기다렸다가 답한다(롱 폴링)
@@ -54,7 +54,8 @@
 //!   POST   /api/assistant/forget           서버가 기억한 사실을 모두 지운다(대화 맥락은 남는다)
 //!   POST   /api/assistant/config           `{"server": "ws://<서버>:7881", "token": "..."}` 어시스턴트 서버 접속 설정(토큰이 비어 있으면 기존 토큰 유지).
 //!                                          서버 주소가 비어 있으면 직접 넣은 설정을 지우고 페어링된 덱에서 받은 접속 정보를 쓴다
-//!   POST   /api/assistant/prompt           `{"text": "..."}` 서버의 추가 프롬프트(캐릭터 설정 등, 최대 8000자) 바꾸기. 빈 문자열이면 지운다
+//!   POST   /api/assistant/character        `{"card", "first_message", "reminder", "lorebook": [{"id", "keywords", "content"}]}` 서버의 캐릭터 설정을 통째로 바꾸기
+//!                                          (카드 16000자, 첫 메시지 2000자, 리마인더 1000자, 로어북 64개까지. 키워드는 목록이나 쉼표로 나눈 글)
 //!   POST   /api/assistant/llm              `{"provider": "agy", "model": "..", "effort": "low"}` 서버가 쓸 프로바이더·모델·생각 깊이 바꾸기(빈 값은 유지)
 //!   POST   /api/assistant/speech           `{"language": "same"|"korean"|"japanese"|"english"}` 서버의 음성 언어 바꾸기("same"은 답의 글 그대로 읽기, 언어를 고르면 그 언어로 옮겨 읽기)
 //!   (어시스턴트 설정은 서버에 저장되어 모든 대화창과 덱에 적용된다. 요청은 서버에 전달만 하고, 바뀐 값이나 오류는 위 상태로 돌아온다)
@@ -481,10 +482,7 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
                 "say" => a.say(b["text"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
                 "reset" => a.reset().map_err(|e| (409, e))?,
                 "forget" => a.forget().map_err(|e| (409, e))?,
-                "prompt" => {
-                    let text = b["text"].as_str().ok_or(bad("text 값이 필요합니다"))?;
-                    a.set_custom_prompt(text).map_err(|e| (409, e))?
-                }
+                "character" => a.set_character(&b).map_err(|e| (409, e))?,
                 "speech" => a.set_speech(b["language"].as_str().unwrap_or_default()).map_err(|e| (409, e))?,
                 "llm" => {
                     let field = |k: &str| b[k].as_str().unwrap_or_default().to_string();
