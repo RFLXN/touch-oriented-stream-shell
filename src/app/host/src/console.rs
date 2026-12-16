@@ -444,7 +444,12 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
     let store = Store::open(Some(ctx.dir.clone())).map_err(|e| (500, format!("설정 디렉터리를 열 수 없습니다: {e}")))?.with_managed(ctx.managed.clone());
     let cmds = store.commands();
     let locked = |why: String| (409, why);
-    let body = || -> Result<Value, (u16, String)> { serde_json::from_slice(&req.body).map_err(|_| bad("요청 본문이 유효한 JSON이 아닙니다")) };
+    let body = || -> Result<Value, (u16, String)> {
+        if req.body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&req.body).map_err(|_| bad("요청 본문이 유효한 JSON이 아닙니다"))
+    };
     let parts: Vec<&str> = req.path.trim_start_matches("/api/").split('/').collect();
     let deck = |key: &str| store.decks().into_iter().find(|d| d.key == key).ok_or((404, "존재하지 않는 덱입니다".to_string()));
     let command = |id: &str| cmds.by_id(id).ok_or((404, "존재하지 않는 명령입니다".to_string()));
@@ -1049,6 +1054,17 @@ mod tests {
         let auth = format!("Bearer {tok}");
         let (status, _, text) = send(port, method, path, &[("Authorization", &auth)], body);
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn an_empty_body_is_no_body_but_a_broken_one_is_refused() {
+        let (_dir, port, tok) = console("body");
+        let (status, out) = call(port, &tok, "POST", "/api/decks/ab12/perms", "");
+        assert_eq!(status, 400);
+        assert!(!out["error"].as_str().unwrap().contains("JSON"), "빈 본문은 JSON 오류가 아니다: {out}");
+        let (status, out) = call(port, &tok, "POST", "/api/decks/ab12/perms", "{");
+        assert_eq!(status, 400);
+        assert!(out["error"].as_str().unwrap().contains("JSON"));
     }
 
     #[test]
