@@ -381,7 +381,7 @@ fn show_number(v: f64) -> String {
 }
 
 /// on/off 키워드 파싱 (대소문자 무관)
-fn on_off(text: &str) -> Option<bool> {
+pub(crate) fn on_off(text: &str) -> Option<bool> {
     match text.to_ascii_lowercase().as_str() {
         "on" | "1" | "true" | "yes" => Some(true),
         "off" | "0" | "false" | "no" => Some(false),
@@ -679,6 +679,11 @@ fn kill_group(child: &mut Child) {
         }
     }
     let _ = child.kill();
+}
+
+/// 상태 확인 커맨드를 실행해 (성공 여부, stdout 앞부분)을 반환한다(명령의 상태 확인과 같은 제한 시간. 어시스턴트 이벤트가 쓴다).
+pub(crate) fn state_output(line: &str) -> Result<(bool, String), String> {
+    output(line, STATE_WAIT)
 }
 
 /// 커맨드를 실행해 (성공 여부, stdout 앞부분)을 반환한다.

@@ -6,7 +6,7 @@
 // 다음 프레임은 렌더러가 스스로 요청하지 않고 GUI 스레드의 타이머(`maxFps` 간격)가 `update()`로 요청한다. 읽는 중에도 같은 타이머로 완료 여부를 확인한다.
 // 표정은 Framework의 표정 관리자(`CubismExpressionMotionManager`)가 섞는다. 표정을 지울 때는 파라미터가 없는 빈 표정을 틀어 이전 표정이 서서히 빠지게 한다.
 // 기분(`Mood`)은 표정 다음, 시선 추적 앞에서 표준 얼굴 파라미터에 더하는 값이다. 기분이 바뀌면 지금 더하는 값에서 새 값으로 부드럽게 옮겨 간다.
-// 고개 동작(`Gesture`)은 시선 추적과 물리 사이에서 머리·몸 각도에 더하는 값이다. 시작할 때 0에서 출발해 끝날 때 0으로 돌아오는 곡선이라 끊기지 않는다.
+// 몸짓(`Motion`)은 시선 추적과 물리 사이에서 머리·몸 각도와 얼굴 파라미터에 더하는 값이다. 0에서 출발해 끝날 때 0으로 돌아오는 곡선이라 끊기지 않는다.
 #include "Live2DView.hpp"
 
 #include <CubismFramework.hpp>
@@ -36,9 +36,12 @@
 #include <QImage>
 #include <QOpenGLFramebufferObject>
 #include <QPointer>
+#include <QVariantMap>
 #include <QQuickOpenGLUtils>
 
+#include <algorithm>
 #include <chrono>
+#include <deque>
 #include <cmath>
 #include <map>
 #include <cstdio>
@@ -121,92 +124,287 @@ long rssKb()
 constexpr float kPi = 3.14159265f;
 const char kEmptyExpression[] = R"({"Type":"Live2D Expression","FadeInTime":0.5,"FadeOutTime":0.5,"Parameters":[]})";
 
-class Gesture : public ICubismUpdater
+class Motion : public ICubismUpdater
 {
 public:
-    enum Kind { None, Nod, Shake, Tilt, Bounce };
+    enum Name { Look, Turn, Tilt, Lean, Nod, Shake, Bounce, Sway, Sigh, Giggle, Wink, Blink, CloseEyes, Squint, Smile, Pout, Puff, Tongue, Gasp };
 
-    Gesture()
+    Motion()
         : ICubismUpdater(CubismUpdateOrder_Look + 50)
     {
         CubismIdManager *ids = CubismFramework::GetIdManager();
-        m_angleX = ids->GetId(DefaultParameterId::ParamAngleX);
-        m_angleY = ids->GetId(DefaultParameterId::ParamAngleY);
-        m_angleZ = ids->GetId(DefaultParameterId::ParamAngleZ);
-        m_bodyX = ids->GetId(DefaultParameterId::ParamBodyAngleX);
-        m_bodyY = ids->GetId(DefaultParameterId::ParamBodyAngleY);
-        m_bodyZ = ids->GetId(DefaultParameterId::ParamBodyAngleZ);
+        auto id = [ids](const char *name) { return ids->GetId(name); };
+        m_angleX = id(DefaultParameterId::ParamAngleX);
+        m_angleY = id(DefaultParameterId::ParamAngleY);
+        m_angleZ = id(DefaultParameterId::ParamAngleZ);
+        m_bodyX = id(DefaultParameterId::ParamBodyAngleX);
+        m_bodyY = id(DefaultParameterId::ParamBodyAngleY);
+        m_bodyZ = id(DefaultParameterId::ParamBodyAngleZ);
+        m_eyeL = id(DefaultParameterId::ParamEyeLOpen);
+        m_eyeR = id(DefaultParameterId::ParamEyeROpen);
+        m_smileL = id(DefaultParameterId::ParamEyeLSmile);
+        m_smileR = id(DefaultParameterId::ParamEyeRSmile);
+        m_ballX = id(DefaultParameterId::ParamEyeBallX);
+        m_ballY = id(DefaultParameterId::ParamEyeBallY);
+        m_browL = id(DefaultParameterId::ParamBrowLY);
+        m_browR = id(DefaultParameterId::ParamBrowRY);
+        m_mouthForm = id(DefaultParameterId::ParamMouthForm);
+        m_mouthOpen = id(DefaultParameterId::ParamMouthOpenY);
+        m_cheek = id(DefaultParameterId::ParamCheek);
     }
+
+    /// 표준 이름이 없는 얼굴 파라미터(모델의 `*.cdi3.json` 표시 이름으로 찾은 것): "tongue", "puff", "pucker", "squint"
+    void setExtra(const QString &key, CubismIdHandle id) { m_extra[key] = id; }
 
     /// 들썩임에서 모델 전체를 위로 올리는 양(모델 좌표, 그릴 때 더한다)
     float lift() const { return m_lift; }
 
-    void start(const QString &name)
+    /// 몸짓 하나를 줄에 넣는다(`{name, dir, amount, speed, repeat, hold}`, 서버의 `tags.parse_move` 형식). 모르는 이름은 무시한다.
+    /// 머리·몸 줄과 얼굴 줄이 따로 있어 서로는 함께 움직이고, 같은 줄의 몸짓은 차례로 한다. 줄마다 기다리는 몸짓은 3개까지 둔다.
+    void add(const QVariantMap &m)
     {
-        static const std::map<QString, std::pair<Kind, float>> kinds = {
-            { QStringLiteral("nod"), { Nod, 1.2f } },
-            { QStringLiteral("shake"), { Shake, 1.4f } },
-            { QStringLiteral("tilt"), { Tilt, 2.0f } },
-            { QStringLiteral("bounce"), { Bounce, 1.0f } },
+        static const std::map<QString, Name> names = {
+            { QStringLiteral("look"), Look }, { QStringLiteral("turn"), Turn }, { QStringLiteral("tilt"), Tilt }, { QStringLiteral("lean"), Lean },
+            { QStringLiteral("nod"), Nod }, { QStringLiteral("shake"), Shake }, { QStringLiteral("bounce"), Bounce }, { QStringLiteral("sway"), Sway },
+            { QStringLiteral("sigh"), Sigh }, { QStringLiteral("giggle"), Giggle }, { QStringLiteral("wink"), Wink }, { QStringLiteral("blink"), Blink },
+            { QStringLiteral("close_eyes"), CloseEyes }, { QStringLiteral("squint"), Squint }, { QStringLiteral("smile"), Smile },
+            { QStringLiteral("pout"), Pout }, { QStringLiteral("puff"), Puff }, { QStringLiteral("tongue"), Tongue }, { QStringLiteral("gasp"), Gasp },
         };
-        const auto it = kinds.find(name);
-        if (it == kinds.end())
+        const auto it = names.find(m.value(QStringLiteral("name")).toString());
+        if (it == names.end())
             return;
-        m_kind = it->second.first;
-        m_duration = it->second.second;
-        m_time = 0.0f;
+        Move mv;
+        mv.name = it->second;
+        const QString dir = m.value(QStringLiteral("dir")).toString();
+        mv.dx = dir == QStringLiteral("left") ? -1.0f : dir == QStringLiteral("right") ? 1.0f : 0.0f;
+        mv.dy = dir == QStringLiteral("up") || dir == QStringLiteral("back") ? 1.0f : dir == QStringLiteral("down") || dir == QStringLiteral("forward") ? -1.0f : 0.0f;
+        const float amount = std::clamp(m.value(QStringLiteral("amount"), 0.7).toFloat(), 0.1f, 1.0f);
+        mv.k = amount / 0.7f;
+        const QString speed = m.value(QStringLiteral("speed")).toString();
+        mv.slow = speed == QStringLiteral("slow") ? 1.6f : speed == QStringLiteral("fast") ? 0.65f : 1.0f;
+        mv.repeat = std::clamp(m.value(QStringLiteral("repeat"), 1).toInt(), 1, 4);
+        const float hold = m.value(QStringLiteral("hold"), 0.0).toFloat();
+        mv.hold = hold > 0.0f ? std::clamp(hold, 0.2f, 5.0f) : defaultHold(mv.name);
+        mv.length = beat(mv.name) ? period(mv.name) * mv.slow * cycles(mv.name) * mv.repeat : (rampIn(mv) + mv.hold + rampOut(mv));
+        std::deque<Move> &line = face(mv.name) ? m_face : m_head;
+        if (line.size() > 3)
+            line.erase(line.begin() + 1);
+        line.push_back(mv);
     }
 
     void OnLateUpdate(CubismModel *model, csmFloat32 dt) override
     {
         m_lift = 0.0f;
-        if (m_kind == None)
-            return;
-        m_time += dt;
-        if (m_time >= m_duration) {
-            m_kind = None;
-            return;
-        }
-        const float p = m_time / m_duration;
-        const float fade = 1.0f - p;
-        switch (m_kind) {
-        case Nod: {
-            const float w = -std::sin(2 * kPi * 1.7f * m_time) * fade;
-            model->AddParameterValue(m_angleY, 28.0f * w);
-            model->AddParameterValue(m_bodyY, 6.0f * w);
-            break;
-        }
-        case Shake: {
-            const float w = std::sin(2 * kPi * 1.8f * m_time) * fade;
-            model->AddParameterValue(m_angleX, 30.0f * w);
-            model->AddParameterValue(m_bodyX, 6.0f * w);
-            break;
-        }
-        case Tilt: {
-            const float w = std::sin(kPi * p);
-            model->AddParameterValue(m_angleZ, 26.0f * w);
-            model->AddParameterValue(m_bodyZ, 8.0f * w);
-            model->AddParameterValue(m_angleX, -8.0f * w);
-            break;
-        }
-        case Bounce: {
-            const float w = std::abs(std::sin(2 * kPi * 2.0f * m_time)) * fade;
-            model->AddParameterValue(m_angleY, 8.0f * w);
-            model->AddParameterValue(m_bodyY, 5.0f * w);
-            m_lift = 0.018f * w;
-            break;
-        }
-        case None:
-            break;
+        for (std::deque<Move> *line : { &m_head, &m_face }) {
+            if (line->empty())
+                continue;
+            Move &mv = line->front();
+            mv.time += dt;
+            if (mv.time >= mv.length) {
+                line->pop_front();
+                continue;
+            }
+            apply(model, mv);
         }
     }
 
 private:
-    Kind m_kind = None;
-    float m_time = 0.0f;
-    float m_duration = 1.0f;
+    struct Move {
+        Name name = Nod;
+        float dx = 0.0f, dy = 0.0f, k = 1.0f, slow = 1.0f, hold = 0.8f, time = 0.0f, length = 1.0f;
+        int repeat = 1;
+    };
+
+    static bool face(Name n) { return n >= Wink; }
+    static bool beat(Name n) { return n == Nod || n == Shake || n == Bounce || n == Sway || n == Giggle || n == Blink; }
+    static float period(Name n)
+    {
+        switch (n) {
+        case Nod: return 0.6f;
+        case Shake: return 0.55f;
+        case Bounce: return 0.5f;
+        case Sway: return 2.2f;
+        case Giggle: return 0.3f;
+        case Blink: return 0.28f;
+        default: return 1.0f;
+        }
+    }
+    static float cycles(Name n) { return n == Nod || n == Shake || n == Bounce ? 2.0f : n == Giggle ? 3.0f : 1.0f; }
+    static float defaultHold(Name n)
+    {
+        switch (n) {
+        case Wink: return 0.35f;
+        case Gasp: return 0.6f;
+        case Look: case Turn: case Tilt: return 1.0f;
+        case Sigh: case Lean: return 1.0f;
+        default: return 1.2f;
+        }
+    }
+    static float rampIn(const Move &m) { return (m.name == Sigh ? 0.5f : m.name == Gasp ? 0.12f : 0.25f) * m.slow; }
+    static float rampOut(const Move &m) { return (m.name == Sigh ? 0.7f : 0.35f) * m.slow; }
+    static float smooth(float x)
+    {
+        x = std::clamp(x, 0.0f, 1.0f);
+        return x * x * (3.0f - 2.0f * x);
+    }
+
+    /// 자세 몸짓의 무게(들어가기 → 유지 → 돌아오기, 0~1)
+    static float pose(const Move &m)
+    {
+        const float in = rampIn(m), out = rampOut(m);
+        if (m.time < in)
+            return smooth(m.time / in);
+        if (m.time < in + m.hold)
+            return 1.0f;
+        return smooth(1.0f - (m.time - in - m.hold) / out);
+    }
+
+    void add(CubismModel *model, CubismIdHandle id, float v) { model->AddParameterValue(id, v); }
+    void extra(CubismModel *model, const char *key, float v)
+    {
+        const auto it = m_extra.find(QString::fromLatin1(key));
+        if (it != m_extra.end())
+            model->AddParameterValue(it->second, v);
+    }
+
+    void apply(CubismModel *model, const Move &m)
+    {
+        const float k = m.k;
+        const float phase = m.time / (period(m.name) * m.slow);
+        const float fade = std::min(1.0f, (m.length - m.time) / std::max(0.2f, m.length * 0.35f));
+        const float w = beat(m.name) ? 0.0f : pose(m);
+        switch (m.name) {
+        case Look:
+            add(model, m_angleX, 18.0f * k * m.dx * w);
+            add(model, m_angleY, 14.0f * k * m.dy * w);
+            add(model, m_bodyX, 3.0f * k * m.dx * w);
+            add(model, m_ballX, std::min(1.0f, 0.9f * k) * m.dx * w);
+            add(model, m_ballY, std::min(1.0f, 0.8f * k) * m.dy * w);
+            break;
+        case Turn:
+            add(model, m_angleX, 30.0f * k * m.dx * w);
+            add(model, m_bodyX, 8.0f * k * m.dx * w);
+            add(model, m_ballX, 0.4f * m.dx * w);
+            break;
+        case Tilt:
+            add(model, m_angleZ, 26.0f * k * m.dx * w);
+            add(model, m_bodyZ, 8.0f * k * m.dx * w);
+            add(model, m_angleX, -8.0f * k * m.dx * w);
+            break;
+        case Lean:
+            add(model, m_bodyZ, 9.0f * k * m.dx * w);
+            add(model, m_angleZ, 8.0f * k * m.dx * w);
+            add(model, m_bodyY, 7.0f * k * m.dy * w);
+            add(model, m_angleY, 10.0f * k * m.dy * w);
+            break;
+        case Nod: {
+            const float v = -std::sin(2 * kPi * phase) * fade;
+            add(model, m_angleY, 28.0f * k * v);
+            add(model, m_bodyY, 6.0f * k * v);
+            break;
+        }
+        case Shake: {
+            const float v = std::sin(2 * kPi * phase) * fade;
+            add(model, m_angleX, 30.0f * k * v);
+            add(model, m_bodyX, 6.0f * k * v);
+            break;
+        }
+        case Bounce: {
+            const float v = std::abs(std::sin(kPi * phase)) * fade;
+            add(model, m_angleY, 8.0f * k * v);
+            add(model, m_bodyY, 5.0f * k * v);
+            m_lift += 0.018f * k * v;
+            break;
+        }
+        case Sway: {
+            const float v = std::sin(2 * kPi * phase) * fade;
+            add(model, m_bodyX, 7.0f * k * v);
+            add(model, m_angleZ, 6.0f * k * v);
+            add(model, m_angleX, 4.0f * k * v);
+            break;
+        }
+        case Sigh:
+            add(model, m_angleY, -12.0f * k * w);
+            add(model, m_bodyY, -4.0f * k * w);
+            add(model, m_eyeL, -0.5f * k * w);
+            add(model, m_eyeR, -0.5f * k * w);
+            add(model, m_mouthOpen, 0.3f * k * w);
+            add(model, m_browL, -0.3f * k * w);
+            add(model, m_browR, -0.3f * k * w);
+            break;
+        case Giggle: {
+            const float v = std::abs(std::sin(kPi * phase)) * fade;
+            add(model, m_angleY, 4.0f * k * v);
+            m_lift += 0.008f * k * v;
+            add(model, m_smileL, 0.8f * fade);
+            add(model, m_smileR, 0.8f * fade);
+            add(model, m_mouthForm, 0.6f * fade);
+            break;
+        }
+        case Wink: {
+            const CubismIdHandle eye = m.dx > 0 ? m_eyeL : m_eyeR;
+            const CubismIdHandle smile = m.dx > 0 ? m_smileL : m_smileR;
+            add(model, eye, -1.2f * std::min(1.0f, k) * w);
+            add(model, smile, 0.6f * w);
+            add(model, m_mouthForm, 0.4f * w);
+            break;
+        }
+        case Blink: {
+            const float v = std::sin(kPi * std::fmod(phase, 1.0f));
+            add(model, m_eyeL, -1.2f * v);
+            add(model, m_eyeR, -1.2f * v);
+            break;
+        }
+        case CloseEyes:
+            add(model, m_eyeL, -1.2f * std::min(1.0f, k) * w);
+            add(model, m_eyeR, -1.2f * std::min(1.0f, k) * w);
+            add(model, m_smileL, 0.3f * w);
+            add(model, m_smileR, 0.3f * w);
+            break;
+        case Squint:
+            extra(model, "squint", std::min(1.0f, k) * w);
+            add(model, m_eyeL, -0.35f * k * w);
+            add(model, m_eyeR, -0.35f * k * w);
+            break;
+        case Smile:
+            add(model, m_smileL, std::min(1.0f, k) * w);
+            add(model, m_smileR, std::min(1.0f, k) * w);
+            add(model, m_mouthForm, std::min(1.0f, 1.2f * k) * w);
+            add(model, m_mouthOpen, 0.15f * k * w);
+            add(model, m_cheek, 0.4f * w);
+            break;
+        case Pout:
+            extra(model, "pucker", std::min(1.0f, 0.9f * k) * w);
+            extra(model, "puff", 0.2f * w);
+            add(model, m_mouthForm, -0.5f * k * w);
+            break;
+        case Puff:
+            extra(model, "puff", std::min(1.0f, k) * w);
+            extra(model, "pucker", 0.4f * w);
+            add(model, m_mouthForm, -0.4f * w);
+            break;
+        case Tongue:
+            extra(model, "tongue", std::min(1.0f, k) * w);
+            add(model, m_mouthOpen, 0.35f * k * w);
+            add(model, m_smileL, 0.4f * w);
+            add(model, m_smileR, 0.4f * w);
+            break;
+        case Gasp:
+            add(model, m_mouthOpen, 1.2f * k * w);
+            add(model, m_eyeL, 0.5f * k * w);
+            add(model, m_eyeR, 0.5f * k * w);
+            add(model, m_browL, 0.7f * k * w);
+            add(model, m_browR, 0.7f * k * w);
+            add(model, m_angleY, 5.0f * k * w);
+            break;
+        }
+    }
+
+    std::deque<Move> m_head, m_face;
     float m_lift = 0.0f;
-    CubismIdHandle m_angleX, m_angleY, m_angleZ, m_bodyX, m_bodyY, m_bodyZ;
+    std::map<QString, CubismIdHandle> m_extra;
+    CubismIdHandle m_angleX, m_angleY, m_angleZ, m_bodyX, m_bodyY, m_bodyZ, m_eyeL, m_eyeR, m_smileL, m_smileR, m_ballX, m_ballY, m_browL, m_browR,
+        m_mouthForm, m_mouthOpen, m_cheek;
 };
 
 class Mood : public ICubismUpdater
@@ -288,9 +486,9 @@ public:
             _expressionManager->StartMotion(motion, false);
     }
 
-    void gesture(const QString &name) { m_gesture->start(name); }
+    void move(const QVariantMap &m) { m_motion->add(m); }
     void mood(const QString &name) { m_mood->set(name); }
-    float lift() const { return m_gesture ? m_gesture->lift() : 0.0f; }
+    float lift() const { return m_motion ? m_motion->lift() : 0.0f; }
 
     bool prepare(const QString &path, QString *error)
     {
@@ -348,8 +546,9 @@ public:
         _updateScheduler.AddUpdatableList(CSM_NEW CubismExpressionUpdater(*_expressionManager));
         m_mood = CSM_NEW Mood();
         _updateScheduler.AddUpdatableList(m_mood);
-        m_gesture = CSM_NEW Gesture();
-        _updateScheduler.AddUpdatableList(m_gesture);
+        m_motion = CSM_NEW Motion();
+        loadExtras(dir);
+        _updateScheduler.AddUpdatableList(m_motion);
 
         _look = CubismLook::Create();
         csmVector<CubismLook::LookParameterData> look;
@@ -455,6 +654,28 @@ public:
         m_empty = CubismExpressionMotion::Create(reinterpret_cast<const csmByte *>(kEmptyExpression), sizeof(kEmptyExpression) - 1);
     }
 
+    /// 표준 이름이 없는 얼굴 파라미터를 모델의 `*.cdi3.json`(파라미터 표시 이름)에서 찾아 몸짓에 알려 준다. 없으면 그 몸짓의 그 부분만 빠진다.
+    void loadExtras(const QString &dir)
+    {
+        static const std::map<QString, QString> wanted = {
+            { QStringLiteral("Tongue Out"), QStringLiteral("tongue") },
+            { QStringLiteral("Cheek Puff"), QStringLiteral("puff") },
+            { QStringLiteral("Mouth Pucker Widen"), QStringLiteral("pucker") },
+            { QStringLiteral("Eye Squint"), QStringLiteral("squint") },
+        };
+        for (const QString &cdi : QDir(dir).entryList({ QStringLiteral("*.cdi3.json") }, QDir::Files)) {
+            QFile f(dir + cdi);
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            for (const QJsonValue &v : QJsonDocument::fromJson(f.readAll()).object().value(QStringLiteral("Parameters")).toArray()) {
+                const QJsonObject p = v.toObject();
+                const auto it = wanted.find(p.value(QStringLiteral("Name")).toString());
+                if (it != wanted.end())
+                    m_motion->setExtra(it->second, CubismFramework::GetIdManager()->GetId(p.value(QStringLiteral("Id")).toString().toUtf8().constData()));
+            }
+        }
+    }
+
     int drawables() const { return _model->GetDrawableCount(); }
     int parameters() const { return _model->GetParameterCount(); }
     QString textureInfo() const { return m_textureInfo; }
@@ -466,7 +687,7 @@ private:
     QString m_textureInfo;
     std::vector<Expression> m_expressions;
     ACubismMotion *m_empty = nullptr;
-    Gesture *m_gesture = nullptr;
+    Motion *m_motion = nullptr;
     Mood *m_mood = nullptr;
 };
 
@@ -491,10 +712,7 @@ public:
         m_offsetY = view->offsetY();
         m_wantedExpression = view->expression();
         m_wantedMood = view->mood();
-        if (view->gestureSeq() != m_gestureSeq) {
-            m_gestureSeq = view->gestureSeq();
-            m_gestureName = view->pendingGesture();
-        }
+        m_moves += view->takeMoves();
     }
 
     void render() override
@@ -523,10 +741,9 @@ public:
                 m_shownMood = m_wantedMood;
                 m_model->mood(m_shownMood);
             }
-            if (!m_gestureName.isEmpty()) {
-                m_model->gesture(m_gestureName);
-                m_gestureName.clear();
-            }
+            for (const QVariant &m : std::as_const(m_moves))
+                m_model->move(m.toMap());
+            m_moves.clear();
 
             QElapsedTimer t;
             t.start();
@@ -635,8 +852,8 @@ private:
     QString m_wanted, m_loaded;
     QPointF m_look;
     qreal m_zoom = 1.0, m_offsetY = 0.0;
-    QString m_wantedExpression, m_shownExpression, m_wantedMood, m_shownMood, m_gestureName;
-    int m_gestureSeq = 0;
+    QString m_wantedExpression, m_shownExpression, m_wantedMood, m_shownMood;
+    QVariantList m_moves;
     std::unique_ptr<Model> m_model;
     std::future<Loaded> m_pending;
     QElapsedTimer m_clock, m_window, m_loadClock;
@@ -731,9 +948,21 @@ void Live2DView::setMood(const QString &mood)
 
 void Live2DView::gesture(const QString &name)
 {
-    m_gesture = name;
-    m_gestureSeq++;
+    move({ { QStringLiteral("name"), name } });
+}
+
+void Live2DView::move(const QVariantMap &move)
+{
+    if (m_moves.size() < 16)
+        m_moves.append(move);
     update();
+}
+
+QVariantList Live2DView::takeMoves()
+{
+    QVariantList moves;
+    moves.swap(m_moves);
+    return moves;
 }
 
 void Live2DView::reportExpressions(const QVariantList &expressions)

@@ -7,8 +7,9 @@
 # 대화 기록(최근 `HISTORY_LIMIT`개)은 `state_dir/chat.json`에 남겨, 서버를 다시 띄워도 대화창에 이전 대화를 보여 준다.
 #
 # 표정과 동작: 시스템 프롬프트 끝에 `EMOTION_GUIDE`를 붙여, LLM이 답의 시작과 감정이 바뀌는 문장 앞에 `[happy]`, `[nod]` 같은 태그를 쓰게 한다.
-# 태그는 글과 문장에서 지우고(`Tags`) 감정 이벤트(`emotion`)로 대화창과 덱 화면(`role` "stage")에 보낸다. 이벤트의 `index`는 그 태그 뒤에
-# 처음 끝나는 문장의 번호다(음성을 붙이면 그 문장을 읽기 시작할 때 표정을 바꿀 수 있다). 목록에 없는 대괄호 내용은 글로 남긴다.
+# 답 속 태그는 `tags.py`의 표(`TAGS`)에 등록되어 있고, 글과 문장에서 지운 뒤 그 자리에서 종류별 처리 함수(`tag_<종류>`)로 처리한다.
+# 감정·동작 태그는 다음 글이 나오기 전까지 모았다가 감정 이벤트(`emotion`) 하나로 대화창과 덱 화면(`role` "stage")에 보낸다. 이벤트의 `index`는 그 태그 뒤에
+# 처음 끝나는 문장의 번호다(음성을 붙이면 그 문장을 읽기 시작할 때 표정을 바꿀 수 있다). 등록하지 않은 대괄호 내용은 글로 남긴다.
 #
 # 대화의 연속성
 #   맥락  LLM 프로바이더가 프로세스 하나와 대화 세션 하나를 계속 유지한다(서버를 다시 띄워도 세션을 잇고, 길어지면 프로바이더가 앞부분을 요약해 줄인다).
@@ -49,24 +50,23 @@ import logging
 import os
 import re
 import time
+from dataclasses import dataclass, field
 from typing import AsyncIterator
 
 import websockets
 
 import character
 import llm
+from tags import EMOTIONS, PENDING, Spec, Tags, leading, move_guide, parse_move
 from llm import Provider, ProviderError
 
 log = logging.getLogger("toss-assistant")
 
-EMOTIONS = ("neutral", "happy", "sad", "angry", "surprised", "love", "excited", "gloomy", "shy", "thinking")
-GESTURES = ("nod", "shake", "tilt", "bounce")
 EMOTION_GUIDE = (
     "\n\n답의 맨 앞과 감정이 바뀌는 문장 앞에 지금 감정을 나타내는 태그를 하나 붙인다: "
     + " ".join("[%s]" % e for e in EMOTIONS)
-    + ". 고개 동작이 어울리면 동작 태그도 붙인다: "
-    + " ".join("[%s]" % g for g in GESTURES)
     + ". 태그는 화면에 보이지 않고 읽히지도 않으므로 문장 속에서 태그를 언급하지 않는다."
+    + move_guide()
 )
 MEMORY_GUIDE = (
     "\n\n사용자에 대해 오래 기억해 둘 만한 사실(이름, 취향, 습관, 일정, 부탁, 중요한 사건)을 새로 알게 되면 답 안에 [memo: 짧은 한 문장]을 쓴다. "
@@ -75,7 +75,6 @@ MEMORY_GUIDE = (
 RECENT_LIMIT = 20
 RECENT_CHARS = 300
 MEMORY_LIMIT = 100
-MEMO_LIMIT = 300
 WEB_GUIDE = (
     "\n\n최신 소식, 날씨, 일정, 확인이 필요한 사실처럼 알고 있는 것만으로 답하기 어려우면 웹 검색을 써도 된다. "
     "찾은 내용은 말하듯 짧게 전하고, 링크나 출처를 읽어 주듯 늘어놓지 않는다."
@@ -85,10 +84,13 @@ FORMAT_GUIDE = (
     "꼭 전해야 하는 말은 지문이나 코드 밖에도 말로 짧게 쓴다. 강조하려고 별표를 쓰지 않는다."
 )
 SPEECH_LANGUAGES = {"same": "", "korean": "한국어", "japanese": "일본어", "english": "영어"}
-SAY_LIMIT = 600
 ASIDE_MARKERS = ("sources:", "출처:")
-TAG = re.compile(r"\[\s*([a-zA-Z]+)\s*\]|\[\s*memo\s*:\s*([^\[\]\n]{1,%d})\]|\[\s*say\s*:\s*([^\[\]\n]{1,%d})\]" % (MEMO_LIMIT, SAY_LIMIT), re.IGNORECASE)
-TAG_PENDING = 24
+EVENT_LIMIT = 1000
+EVENT_GAP = 30
+EVENT_GUIDE = (
+    "[시스템 이벤트: 사용자에게 보이지 않는다. 사용자가 한 말이 아니라 사용자의 PC에서 방금 일어난 일이다. 캐릭터로서 자연스럽게 먼저 말을 걸되, "
+    "지금 말을 걸 만하지 않으면 다른 말 없이 [pass]만 쓴다. 이벤트나 시스템 메시지를 받았다는 말은 하지 않는다]\n"
+)
 HISTORY_LIMIT = 200
 TEXT_LIMIT = 4000
 SENTENCE_END = re.compile(r"[。！？]+[」』）)]*|[.!?…~♪]+[\"'”’」』)\]]*(?=\s)|\n+")
@@ -140,85 +142,14 @@ class Sentences:
         return [rest] if rest else []
 
 
-class Tags:
-    """글자 조각에서 감정·동작 태그를 걸러 낸다. 조각 경계에 걸친 태그를 위해 닫히지 않은 `[` 뒤는 잠시(`TAG_PENDING`자) 들고 있는다.
-    태그를 지운 자리는 공백 하나로 남긴다(앞뒤에 이미 공백이 있거나 글의 맨 앞이면 남기지 않는다). 문장 나누기가 공백을 보고 문장 끝을 찾기 때문이다."""
-
-    def __init__(self):
-        self.buf = ""
-        self.last = ""
-        self.gap = False
-
-    def feed(self, piece: str) -> tuple[str, list[str], list[str], list[tuple[int, str]]]:
-        """조각을 받아 (태그와 메모를 뺀 글, 찾은 감정·동작 태그, 찾은 메모, 찾은 번역)을 돌려준다. 번역은 (돌려준 글에서 그 태그가 있던 자리, 내용)이다.
-        메모와 번역은 닫힐 때까지 더 오래(`MEMO_LIMIT`, `SAY_LIMIT`자) 들고 있는다."""
-        self.buf += piece
-        tags, memos, says, last, parts = [], [], [], 0, []
-        for m in TAG.finditer(self.buf):
-            word = (m.group(1) or "").lower()
-            if m.group(2) is None and m.group(3) is None and word not in EMOTIONS and word not in GESTURES:
-                continue
-            parts.append(self.buf[last:m.start()])
-            if m.group(3) is not None:
-                parts.append(("say", " ".join(m.group(3).split())))
-            else:
-                parts.append(None)
-            if m.group(2) is not None:
-                memos.append(" ".join(m.group(2).split()))
-            elif m.group(3) is None:
-                tags.append(word)
-            last = m.end()
-        rest = self.buf[last:]
-        open_at = rest.rfind("[")
-        pending = rest[open_at:].lower() if open_at >= 0 else ""
-        compact = pending.replace(" ", "")
-        if compact.startswith("[memo") or "[memo".startswith(compact):
-            limit = MEMO_LIMIT + 12
-        elif compact.startswith("[say") or "[say".startswith(compact):
-            limit = SAY_LIMIT + 12
-        else:
-            limit = TAG_PENDING
-        if open_at >= 0 and "]" not in pending and len(pending) <= limit:
-            parts.append(rest[:open_at])
-            self.buf = rest[open_at:]
-        else:
-            parts.append(rest)
-            self.buf = ""
-        out, size = [], 0
-        for part in parts:
-            if isinstance(part, tuple):
-                says.append((size, part[1]))
-                self.gap = True
-                continue
-            if part is None:
-                self.gap = True
-                continue
-            if not part:
-                continue
-            if self.gap:
-                part = part.lstrip()
-                if not part:
-                    continue
-                if self.last and not self.last.isspace():
-                    out.append(" ")
-                    size += 1
-                self.gap = False
-            out.append(part)
-            size += len(part)
-            self.last = part[-1]
-        return "".join(out), tags, memos, says
-
-    def flush(self) -> str:
-        rest, self.buf = self.buf, ""
-        return rest
-
-
 class Aside:
-    """답에서 `Sources:`(또는 `출처:`)로 시작하는 줄부터 끝까지를 떼어 낸다. 줄 머리가 표지의 앞부분과 같으면 줄이 끝나거나 갈릴 때까지 들고 있는다."""
+    """답에서 `Sources:`(또는 `출처:`)로 시작하는 줄부터 끝까지를 떼어 낸다. 줄 머리가 표지의 앞부분과 같으면 줄이 끝나거나 갈릴 때까지 들고 있는다.
+    줄 머리가 표지와 갈리면 그 줄의 나머지는 바로 내보낸다(문장 끝의 공백을 들고 있으면 문장 나누기가 늦어진다)."""
 
     def __init__(self):
         self.line = ""
         self.aside = False
+        self.free = False
 
     def feed(self, piece: str) -> str:
         """조각을 받아 말로 내보낼 부분을 돌려준다(표지 뒤는 버린다)."""
@@ -226,6 +157,10 @@ class Aside:
             return ""
         out = []
         for ch in piece:
+            if self.free:
+                out.append(ch)
+                self.free = ch != "\n"
+                continue
             self.line += ch
             if ch == "\n":
                 out.append(self.line)
@@ -239,6 +174,7 @@ class Aside:
             if not any(m.startswith(head) for m in ASIDE_MARKERS):
                 out.append(self.line)
                 self.line = ""
+                self.free = True
         return "".join(out)
 
     def flush(self) -> str:
@@ -324,6 +260,41 @@ async def scripted(text: str) -> AsyncIterator[str]:
     yield text
 
 
+LEADING = leading()
+
+
+@dataclass
+class Turn:
+    """만들고 있는 답 하나의 상태: 답 번호, 읽을 문장, 다음 문장 번호, 아직 보내지 않은 감정과 몸짓."""
+
+    id: int
+    speech: Speech
+    index: int = 0
+    emotion: str = ""
+    moves: list = field(default_factory=list)
+
+
+async def passable(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """이벤트의 답: 앞머리(감정·동작 태그 뒤)가 [pass]면 나머지를 읽어 버리고 아무것도 내놓지 않는다. 아니면 받은 그대로 흘려보낸다.
+    앞머리가 아직 닫히지 않은 대괄호면 닫힐 때까지 들고 있는다."""
+    held = ""
+    async for raw in stream:
+        if held is None:
+            yield raw
+            continue
+        held += raw
+        head = LEADING.sub("", held).lstrip().lower()
+        if head.startswith("[pass]"):
+            async for _ in stream:
+                pass
+            return
+        if head and not (head.startswith("[") and "]" not in head and len(head) <= PENDING):
+            out, held = held, None
+            yield out
+    if held and not LEADING.sub("", held).lstrip().lower().startswith("[pass]"):
+        yield held
+
+
 class Speech:
     """TTS로 읽을 문장을 정한다. 내놓는 것은 (읽을 문장, 번역이면 그 번역 아니면 None, 그 문장에 해당하는 화면 글)의 목록이다.
     화면 글은 덱이 그 문장을 읽기 시작할 때 자막으로 띄운다.
@@ -385,6 +356,7 @@ class Chat:
         self.state_dir = state_dir
         self.character = character.load(state_dir)
         self.lore: dict[str, character.Lore] = {}
+        self.last_event = -EVENT_GAP
         self.llm_path = os.path.join(state_dir, "llm.json")
         self.clients: set = set()
         self.stages: set = set()
@@ -496,8 +468,8 @@ class Chat:
                          else "이제 목소리는 답의 글을 그대로 읽는다. 앞으로 [say: ...]를 붙이지 않는다.")
         return notes
 
-    def compose(self, provider: Provider, text: str) -> str:
-        """프로바이더에 보낼 이번 턴의 말(동적 영역): 알림, 로어북, 사용자 말, 리마인더 순서."""
+    def compose(self, provider: Provider, text: str, event: bool = False) -> str:
+        """프로바이더에 보낼 이번 턴의 말(동적 영역): 알림, 로어북, 사용자 말(또는 이벤트), 리마인더 순서."""
         parts = []
         notes = self.notes_for(provider)
         if notes:
@@ -505,7 +477,10 @@ class Chat:
         lore = self.lore.setdefault(provider.name, character.Lore()).pick(self.character["lorebook"], text)
         if lore:
             parts.append("[참고 설정: 사용자에게 보이지 않는다. 이번 대화에 어울리면 자연스럽게 반영한다]\n" + "\n".join("- " + c for c in lore))
-        line = ("\n\n".join(parts) + "\n\n[사용자의 말]\n" + text) if parts else text
+        if event:
+            line = "\n\n".join(parts + [EVENT_GUIDE + text])
+        else:
+            line = ("\n\n".join(parts) + "\n\n[사용자의 말]\n" + text) if parts else text
         reminder = self.character["reminder"]
         if reminder:
             line += "\n\n[리마인더: 사용자에게 보이지 않는다. 대답하지 말고 따른다]\n" + reminder
@@ -648,6 +623,10 @@ class Chat:
                     asyncio.create_task(self.reset())
                 elif kind == "forget":
                     asyncio.create_task(self.forget())
+                elif kind == "event":
+                    text = str(request.get("text", "")).strip()[:EVENT_LIMIT]
+                    if text:
+                        asyncio.create_task(self.event(text))
                 elif kind == "character":
                     asyncio.create_task(self.set_character({k: request.get(k) for k in ("card", "first_message", "reminder", "lorebook")}))
                 elif kind == "voice":
@@ -698,49 +677,68 @@ class Chat:
         if first:
             await self.respond(scripted(first), "", None, False)
 
-    async def respond(self, stream: AsyncIterator[str], user: str, provider: Provider | None, noted: bool) -> None:
+    async def event(self, text: str) -> None:
+        """PC에서 일어난 일(커넥터의 이벤트)을 숨은 시스템 메시지로 LLM에 보내 캐릭터가 먼저 말을 걸게 한다. 대화 기록에는 남기지 않는다.
+        답을 만드는 중이거나 직전 이벤트에서 `EVENT_GAP`초가 지나지 않았으면 버린다. 캐릭터가 [pass]로 넘기면 아무것도 내보내지 않는다."""
+        now = time.monotonic()
+        if self.turn.locked() or now - self.last_event < EVENT_GAP:
+            log.info("chat: event dropped (%s): %s", "busy" if self.turn.locked() else "too soon", text[:80])
+            return
+        self.last_event = now
+        async with self.turn:
+            provider = self.llm
+            await self.respond(passable(provider.reply(self.compose(provider, text, event=True))), "", provider, True, eager=False)
+
+    async def respond(self, stream: AsyncIterator[str], user: str, provider: Provider | None, noted: bool, eager: bool = True) -> None:
         """답 하나를 만들어 내보낸다: 글자 조각은 대화창에, 지문·코드·출처를 뺀 글은 덱 자막과 TTS 문장으로. `self.turn`을 잡은 채 부른다.
-        `provider`가 None이면 LLM이 아니라 정해진 글(첫 메시지)을 같은 길로 내보낸다."""
+        `provider`가 None이면 LLM이 아니라 정해진 글(첫 메시지)을 같은 길로 내보낸다.
+        `eager`가 False면 첫 글자 조각이 올 때 답을 시작한다(`reply_start`). 조각이 하나도 오지 않으면(이벤트에 [pass]) 아무것도 내보내지 않는다."""
         reply_id = next(self.ids)
         voice = bool(self.voices)
-        self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": "", "user": user, "voice": voice}
-        await self.broadcast({"type": "reply_start", "id": reply_id, "user": user, "voice": voice}, stages=True)
+        begun = False
+
+        async def begin() -> None:
+            nonlocal begun
+            if not begun:
+                begun = True
+                self.reply = {"id": reply_id, "text": "", "spoken": "", "translation": "", "user": user, "voice": voice}
+                await self.broadcast({"type": "reply_start", "id": reply_id, "user": user, "voice": voice}, stages=True)
+
+        if eager:
+            await begin()
         speech = Speech(self.speech != "same")
+        turn = Turn(reply_id, speech)
         tags = Tags()
         aside = Aside()
         narration = Narration()
         spoken = lambda part: narration.feed(aside.feed(part))
-        index = 0
         started = time.monotonic()
         first = None
         ok = False
         try:
             async for raw in stream:
+                await begin()
                 if first is None:
                     first = time.monotonic() - started
-                piece, found, memos, says = tags.feed(raw)
-                for memo in memos:
-                    if self.remember(memo):
-                        await self.broadcast({"type": "memory", "count": len(self.memory), "text": memo})
-                if found:
-                    emotion = next((t for t in found if t in EMOTIONS), "")
-                    gesture = next((t for t in found if t in GESTURES), "")
-                    await self.broadcast({"type": "emotion", "id": reply_id, "index": index, "emotion": emotion, "gesture": gesture}, stages=True)
+                piece, found = tags.feed(raw)
                 if not self.reply["text"]:
                     cut = len(piece) - len(piece.lstrip())
                     piece = piece[cut:]
-                    says = [(max(0, at - cut), said) for at, said in says]
+                    found = [(max(0, at - cut), spec, arg) for at, spec, arg in found]
                 done = 0
-                for at, said in says:
+                for at, spec, arg in found:
                     if at > done:
-                        index = await self.emit(reply_id, piece[done:at], spoken(piece[done:at]), speech, index)
+                        await self.mood(turn)
+                        turn.index = await self.emit(reply_id, piece[done:at], spoken(piece[done:at]), speech, turn.index)
                         done = at
-                    index = await self.speak(reply_id, speech.say(said), index)
+                    await getattr(self, "tag_" + spec.kind)(turn, spec, arg)
                 if piece[done:]:
-                    index = await self.emit(reply_id, piece[done:], spoken(piece[done:]), speech, index)
+                    await self.mood(turn)
+                    turn.index = await self.emit(reply_id, piece[done:], spoken(piece[done:]), speech, turn.index)
+            await self.mood(turn)
             rest = tags.flush()
-            index = await self.emit(reply_id, rest, narration.feed(aside.feed(rest) + aside.flush()) + narration.flush(), speech, index)
-            index = await self.speak(reply_id, speech.flush(), index)
+            turn.index = await self.emit(reply_id, rest, narration.feed(aside.feed(rest) + aside.flush()) + narration.flush(), speech, turn.index)
+            turn.index = await self.speak(reply_id, speech.flush(), turn.index)
             ok = True
         except ProviderError as e:
             log.warning("llm: %s", e)
@@ -749,16 +747,54 @@ class Chat:
             log.exception("llm failed")
             await self.broadcast({"type": "error", "id": reply_id, "text": "assistant error: %s" % e})
         finally:
-            answer = self.reply["text"].strip()
+            answer = self.reply["text"].strip() if begun else ""
             self.reply = None
             if ok and provider:
                 self.mark_applied(provider)
             if answer:
                 message = self.add("assistant", answer, reply_id)
                 await self.broadcast({"type": "message", **message})
-            await self.broadcast({"type": "reply_end", "id": reply_id, "lines": index}, stages=True)
+            if begun:
+                await self.broadcast({"type": "reply_end", "id": reply_id, "lines": turn.index}, stages=True)
             log.info("llm: %s, %d chars, first piece after %.2f s, done after %.2f s%s", provider.name if provider else "first message", len(answer),
-                     first or 0, time.monotonic() - started, " (with notes, lore or reminder)" if noted else "")
+                     first or 0, time.monotonic() - started, (" (with notes, lore or reminder)" if noted else "") + ("" if begun else " (passed)"))
+
+    async def mood(self, turn: Turn) -> None:
+        """모아 둔 감정과 몸짓을 감정 이벤트 하나로 보낸다. `index`는 그 뒤에 처음 끝나는 문장 번호다(덱은 그 문장을 읽기 시작할 때 표정과 몸짓을 바꾼다).
+        `moves`는 몸짓 목록이고, `gesture`는 예전 덱을 위해 첫 몸짓이 예전 고개 동작(nod, shake, tilt, bounce)이면 그 이름을 담는다."""
+        if turn.emotion or turn.moves:
+            gesture = next((m["name"] for m in turn.moves[:1] if m["name"] in ("nod", "shake", "tilt", "bounce")), "")
+            await self.broadcast({"type": "emotion", "id": turn.id, "index": turn.index, "emotion": turn.emotion, "gesture": gesture,
+                                  "moves": turn.moves}, stages=True)
+            turn.emotion, turn.moves = "", []
+
+    async def tag_emotion(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """감정 태그: 다음 글이 나오기 전까지 모아 두었다가(`mood`) 보낸다. 사이에 글이 없으면 처음 것을 쓴다."""
+        turn.emotion = turn.emotion or spec.name
+
+    async def tag_move(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """몸짓: 동작으로 읽어(`parse_move`) 감정과 함께 모아 두었다가 보낸다. 모르는 동작은 버린다. 한 번에 4개까지."""
+        move = parse_move(arg)
+        if move is None:
+            log.info("chat: unknown move: %s", arg[:60])
+        elif len(turn.moves) < 4:
+            turn.moves.append(move)
+
+    async def tag_gesture(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """예전 동작 태그([nod] 등): [move: <이름>]으로 읽는다(이어 가는 대화가 예전 규칙으로 쓸 때)."""
+        await self.tag_move(turn, spec, spec.name)
+
+    async def tag_memo(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """기억 메모: 기억에 더하고 대화창에 알린다."""
+        if self.remember(arg):
+            await self.broadcast({"type": "memory", "count": len(self.memory), "text": arg})
+
+    async def tag_say(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """음성 번역: 그 앞 문장 대신 읽을 말이다(`Speech.say`)."""
+        turn.index = await self.speak(turn.id, turn.speech.say(arg), turn.index)
+
+    async def tag_pass(self, turn: Turn, spec: Spec, arg: str) -> None:
+        """이벤트를 넘기는 표시: 답 맨 앞이면 `passable`이 이미 걸렀다. 글 가운데 나오면 지우기만 한다."""
 
     async def emit(self, reply_id: int, piece: str, spoken: str, speech: Speech, index: int) -> int:
         """답 조각을 내보낸다: 전체(`piece`)는 대화창에, 말로 내보낼 부분(`spoken`, 출처 목록을 뺀 것)은 덱 자막과 TTS 문장으로. 다음 문장 번호를 돌려준다."""

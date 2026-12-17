@@ -33,7 +33,7 @@
     </section>
 
     <section id="assistant-section" class="panel" hidden>
-      <h2>어시스턴트 <button id="a-prefs-open" class="key small">어시스턴트 설정</button> <button id="v-open" class="key small">음성 설정</button> <button id="a-settings" class="key small">접속 설정</button> <button id="a-reset" class="key small">대화 초기화</button> <button id="a-forget" class="key small">기억 지우기</button></h2>
+      <h2>어시스턴트 <button id="a-prefs-open" class="key small">어시스턴트 설정</button> <button id="v-open" class="key small">음성 설정</button> <button id="ev-open" class="key small">이벤트</button> <button id="a-settings" class="key small">접속 설정</button> <button id="a-reset" class="key small">대화 초기화</button> <button id="a-forget" class="key small">기억 지우기</button></h2>
       <div class="box">
         <div class="row">
           <span class="lamp" id="a-lamp"></span>
@@ -66,6 +66,23 @@
           <form id="v-test-form" class="chat-input plain">
             <textarea id="v-test" rows="1" placeholder="시험으로 읽을 문장">안녕하세요. 목소리 시험 중이에요.</textarea>
             <button class="key accent" id="v-test-go">시험 재생</button><button type="button" class="key" id="v-stop">멈춤</button>
+          </form>
+        </div>
+        <div id="ev-panel" class="sub" hidden>
+          <p class="note">이 PC의 상태가 바뀌면 어시스턴트에게 몰래 알려, 캐릭터가 먼저 말을 걸게 합니다. 상태 확인 커맨드를 주기적으로 실행해 결과가 바뀔 때 메시지를 보내며, 이 PC에만 적용됩니다.
+            보낸 메시지는 대화 기록과 화면 어디에도 남지 않고, 캐릭터는 말을 걸 만하지 않으면 넘길 수 있습니다. 커넥터를 띄운 뒤 처음 확인한 값은 기준으로만 삼습니다.</p>
+          <div id="ev-list"></div>
+          <form id="ev-form">
+            <div class="triple">
+              <label class="field"><span>이름</span><input id="ev-name" type="text" maxlength="40" placeholder="게임 시작"></label>
+              <label class="field"><span>조건</span><select id="ev-when"><option value="on">꺼짐 → 켜짐</option><option value="off">켜짐 → 꺼짐</option><option value="change">출력이 바뀔 때</option></select></label>
+              <label class="field"><span>확인 주기 <i>(초, 2~3600)</i></span><input id="ev-every" type="number" min="2" max="3600" value="10"></label>
+            </div>
+            <label class="field"><span>상태 확인 커맨드 <i>(3초 안에 끝나야 함. 출력이 on/off이거나 종료 코드가 0이면 켜짐)</i></span><input id="ev-state" type="text" class="mono" spellcheck="false" placeholder="pgrep -x steam"></label>
+            <label class="field"><span>메시지 <i>(어시스턴트에게 보낼 상황 설명. {name}, {value}, {prev}를 바꿔 넣습니다)</i></span>
+              <textarea id="ev-message" rows="2" maxlength="1000" spellcheck="false" placeholder="사용자가 방금 Steam으로 게임을 켰다."></textarea></label>
+            <label class="field narrow"><span>다시 보내기 간격 <i>(초. 같은 이벤트를 이 시간 안에는 다시 보내지 않음)</i></span><input id="ev-cooldown" type="number" min="0" max="86400" value="600"></label>
+            <div class="actions"><span class="note grow" id="ev-note"></span><button type="button" id="ev-clear" class="key">새로 쓰기</button><button id="ev-save" class="key accent">등록</button></div>
           </form>
         </div>
         <div id="a-prefs" class="sub" hidden>

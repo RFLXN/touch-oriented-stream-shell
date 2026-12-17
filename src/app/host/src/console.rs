@@ -29,6 +29,11 @@
 //!   POST   /api/decks/<키>/forget          페어링 삭제
 //!   POST   /api/decks/<키>/sleep | wake    덱 절전 전환 / 깨우기
 //!   POST   /api/settings                   `{"wake_on_start": false}` 이 PC의 동작 설정 변경(실행할 때 덱 깨우기)
+//!   GET    /api/events                     어시스턴트 이벤트 목록(`events::status`: 각 이벤트와 마지막 값, 마지막으로 보낸 시각)
+//!   POST   /api/events                     이벤트 저장(`events::Event` 형식. `id`가 비어 있으면 새로 등록, 있으면 수정)
+//!   DELETE /api/events/<id>                이벤트 삭제
+//!   POST   /api/events/<id>/fire           지금 값으로 메시지를 만들어 바로 보내 보기(시험)
+//!   GET    /api/events/<id>/state          상태 확인 커맨드를 한 번 실행한 값 → `{"value": "on"|"off"|"<출력>" 또는 null}`
 //!   POST   /api/commands                   명령 등록 (commands::Command 형식, ID 자동 생성)
 //!   PUT    /api/commands/<id>              명령 수정 (ID 유지)
 //!   DELETE /api/commands/<id>              명령 삭제
@@ -541,6 +546,27 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
             let on = body()?.get("wake_on_start").and_then(Value::as_bool).ok_or_else(|| bad("wake_on_start(true/false)가 필요합니다".to_string()))?;
             store.set_wake_on_start(on).map_err(|e| (500, format!("설정을 저장할 수 없습니다: {e}")))?;
             done()
+        }
+
+        ("GET", ["events"]) => Ok(crate::events::status(&ctx.dir)),
+        ("POST", ["events"]) => {
+            let spec: crate::events::Event = serde_json::from_value(body()?).map_err(|e| bad(format!("이벤트 형식이 올바르지 않습니다: {e}")))?;
+            let e = crate::events::save(&ctx.dir, &spec).map_err(bad)?;
+            Ok(json!({ "ok": true, "event": e }))
+        }
+        ("DELETE", ["events", id]) => {
+            crate::events::remove(&ctx.dir, id).map_err(|e| (404, e))?;
+            done()
+        }
+        ("POST", ["events", id, "fire"]) => {
+            let e = crate::events::list(&ctx.dir).into_iter().find(|e| e.id == *id).ok_or((404, "등록되지 않은 이벤트입니다".to_string()))?;
+            let now = crate::events::read(&e).unwrap_or_else(|| "?".into());
+            crate::events::send(&e.fill(&now, &now)).map_err(|e| (409, e))?;
+            done()
+        }
+        ("GET", ["events", id, "state"]) => {
+            let e = crate::events::list(&ctx.dir).into_iter().find(|e| e.id == *id).ok_or((404, "등록되지 않은 이벤트입니다".to_string()))?;
+            Ok(json!({ "value": crate::events::read(&e) }))
         }
 
         ("POST", ["commands"]) => {

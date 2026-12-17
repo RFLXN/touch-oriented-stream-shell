@@ -17,11 +17,18 @@
 //   mood      얼굴의 기분: "happy", "excited", "love", "sad", "angry", "surprised", "gloomy", "shy", "thinking"(빈 문자열이면 평소 얼굴).
 //             대부분의 모델이 쓰는 표준 파라미터(입꼬리 `ParamMouthForm`, 눈웃음 `ParamEye?Smile`, 눈썹 `ParamBrow?Y`/`Form`, 입 벌림, 볼)를
 //             기분마다 정한 만큼 더한다. 표정 파일과 함께 쓰며, 바꾸면 약 0.3초에 걸쳐 옮겨 간다. 모델에 없는 파라미터는 무시된다.
-//   gesture(name)  고개 동작을 한 번 한다: "nod"(끄덕임), "shake"(도리질), "tilt"(갸웃), "bounce"(들썩임). 모델에 모션 파일이 없어도 되도록
-//                  머리·몸 각도 파라미터를 직접 움직이며, 물리보다 먼저 적용해 머리카락도 따라 흔들린다.
+//   move(move)     몸짓을 한다(`{name, dir, amount, speed, repeat, hold}`, 어시스턴트 서버의 `[move: ...]` 태그를 읽은 형식, `tags.parse_move`).
+//                  머리·몸: look·turn(left/right/up/down), tilt(left/right), lean(forward/back/left/right), nod, shake, bounce, sway, sigh, giggle
+//                  얼굴: wink(left/right), blink, close_eyes, squint, smile, pout, puff, tongue, gasp
+//                  `amount`(0.1~1, 기본 0.7)는 세기, `speed`(slow/normal/fast)는 빠르기, `repeat`(1~4)은 반복하는 몸짓의 횟수,
+//                  `hold`(초)는 자세 몸짓을 유지하는 시간이다. 방향은 화면을 보는 사람 기준이다. 머리·몸 줄과 얼굴 줄은 함께 움직이고,
+//                  같은 줄의 몸짓은 차례로 한다. 모델에 모션 파일이 없어도 되도록 표준 파라미터(머리·몸 각도, 눈, 눈썹, 입)를 직접 움직이며,
+//                  표준 이름이 없는 것(혀, 볼 부풀리기, 입 오므리기, 눈 찌푸리기)은 모델의 `*.cdi3.json` 표시 이름으로 찾는다.
+//                  물리보다 먼저 적용해 머리카락도 따라 흔들린다.
+//   gesture(name)  예전 고개 동작(`move({name})`과 같다): "nod", "shake", "tilt", "bounce"
 // 모델 읽기는 수 초가 걸리므로(큰 PNG 디코딩) GL이 필요 없는 부분(설정·moc3·물리 읽기, 텍스처 디코딩)은 별도 스레드에서 하고,
 // 끝나면 렌더 스레드가 렌더러를 만들고 텍스처를 올린다. 그동안 UI는 멈추지 않는다.
-// 모델을 읽으면 눈 깜빡임, 호흡, 물리, 시선 추적을 켠다. 표정은 `expression`, 고개 동작은 `gesture()`로 재생한다. 모션 파일은 아직 재생하지 않는다.
+// 모델을 읽으면 눈 깜빡임, 호흡, 물리, 시선 추적을 켠다. 표정은 `expression`, 몸짓은 `move()`로 재생한다. 모션 파일은 아직 재생하지 않는다.
 // 배경은 투명하게 지우므로 항목 뒤의 화면이 그대로 보인다.
 #pragma once
 
@@ -30,6 +37,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
 
 class Live2DView : public QQuickFramebufferObject
 {
@@ -70,10 +78,12 @@ public:
     void setExpression(const QString &expression);
     QString mood() const { return m_mood; }
     void setMood(const QString &mood);
-    /// 고개 동작을 한 번 한다(`nod`, `shake`, `tilt`, `bounce`). 모르는 이름은 무시한다.
+    /// 몸짓 하나를 한다(위 `move`). 모르는 이름은 무시한다. 렌더 스레드가 다음 프레임에 가져간다(16개까지 쌓아 둔다).
+    Q_INVOKABLE void move(const QVariantMap &move);
+    /// 예전 고개 동작(`nod`, `shake`, `tilt`, `bounce`)을 한 번 한다.
     Q_INVOKABLE void gesture(const QString &name);
-    QString pendingGesture() const { return m_gesture; }
-    int gestureSeq() const { return m_gestureSeq; }
+    /// 쌓인 몸짓을 꺼낸다(렌더 스레드의 synchronize가 부른다).
+    QVariantList takeMoves();
     /// 렌더 스레드가 읽은 모델의 표정 목록을 GUI 스레드로 넘길 때 부른다(큐 연결로 호출된다).
     Q_INVOKABLE void reportExpressions(const QVariantList &expressions);
 
@@ -113,6 +123,5 @@ private:
     QVariantList m_expressions;
     QString m_expression;
     QString m_mood;
-    QString m_gesture;
-    int m_gestureSeq = 0;
+    QVariantList m_moves;
 };

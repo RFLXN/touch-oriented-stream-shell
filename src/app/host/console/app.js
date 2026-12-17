@@ -830,3 +830,96 @@ $("v-stop").onclick = () => act("POST", "/api/tts/stop");
 
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 1500);
+
+let events = null;
+let eventEditing = null;
+let eventTimer = null;
+const whenName = { on: "꺼짐 → 켜짐", off: "켜짐 → 꺼짐", change: "출력이 바뀔 때" };
+
+async function loadEvents() {
+  try {
+    events = await call("GET", "/api/events");
+    drawEvents();
+  } catch (err) {
+    $("ev-note").textContent = err.message;
+  }
+}
+
+async function eventAct(method, path, body, okText) {
+  try {
+    await call(method, path, body);
+    if (okText) toast(okText);
+  } catch (err) {
+    toast(err.message, true);
+  }
+  loadEvents();
+}
+
+function eventBox(s) {
+  const e = s.event;
+  const value = s.value == null ? "아직 확인하지 않음" : s.value === "" ? "(빈 출력)" : s.value;
+  return h("div", { class: "box" },
+    h("div", { class: "row" },
+      h("div", { class: "text" },
+        h("div", { class: "title" }, e.name, h("span", { class: "tag" }, whenName[e.when] || e.when), h("span", { class: "tag" + (e.enabled ? " on" : "") }, e.enabled ? "감시 중" : "꺼짐")),
+        h("div", { class: "note mono" }, e.state),
+        h("div", { class: "note" }, "지금 값: " + value + (s.sent ? " · 마지막으로 보냄 " + clock(s.sent) : "") + " · " + e.every + "초마다 확인 · 다시 보내기 간격 " + e.cooldown + "초")),
+      h("div", { class: "keys" },
+        h("button", { class: "key", title: "지금 값으로 메시지를 만들어 바로 보냅니다", onclick: () => eventAct("POST", "/api/events/" + e.id + "/fire", null, "보냈습니다: " + e.name) }, "시험"),
+        h("button", { class: "key", onclick: () => eventAct("POST", "/api/events", { ...e, enabled: !e.enabled }, e.enabled ? "감시를 껐습니다" : "감시를 켰습니다") }, e.enabled ? "끄기" : "켜기"),
+        h("button", { class: "key", onclick: () => fillEvent(e) }, "편집"),
+        h("button", { class: "key", onclick: async () => {
+          if (await ask("이벤트 삭제", e.name + " 이벤트를 삭제합니다.", "삭제")) eventAct("DELETE", "/api/events/" + e.id, null, "삭제됨: " + e.name);
+        } }, "삭제"))),
+    h("div", { class: "sub" }, h("p", { class: "note" }, e.message)));
+}
+
+function drawEvents() {
+  const list = (events && events.events) || [];
+  $("ev-list").replaceChildren(...(list.length ? list.map(eventBox) : [h("div", { class: "box" }, h("div", { class: "empty" }, "등록된 이벤트가 없습니다."))]));
+}
+
+function fillEvent(e) {
+  eventEditing = e || null;
+  e = e || { name: "", when: "on", every: 10, state: "", message: "", cooldown: 600 };
+  $("ev-name").value = e.name;
+  $("ev-when").value = e.when;
+  $("ev-every").value = e.every;
+  $("ev-state").value = e.state;
+  $("ev-message").value = e.message;
+  $("ev-cooldown").value = e.cooldown;
+  $("ev-save").textContent = eventEditing ? "저장" : "등록";
+  $("ev-note").textContent = eventEditing ? eventEditing.name + " 이벤트를 고치는 중입니다" : "";
+}
+
+$("ev-open").onclick = () => {
+  const p = $("ev-panel");
+  p.hidden = !p.hidden;
+  clearInterval(eventTimer);
+  if (!p.hidden) {
+    loadEvents();
+    eventTimer = setInterval(() => !$("ev-panel").hidden && loadEvents(), 5000);
+  }
+};
+$("ev-clear").onclick = () => fillEvent(null);
+$("ev-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = {
+    id: eventEditing ? eventEditing.id : "",
+    name: $("ev-name").value,
+    when: $("ev-when").value,
+    every: Number($("ev-every").value),
+    state: $("ev-state").value,
+    message: $("ev-message").value,
+    cooldown: Number($("ev-cooldown").value),
+    enabled: eventEditing ? eventEditing.enabled : true,
+  };
+  try {
+    await call("POST", "/api/events", body);
+    toast(eventEditing ? "이벤트를 고쳤습니다" : "이벤트를 등록했습니다");
+    fillEvent(null);
+  } catch (err) {
+    toast(err.message, true);
+  }
+  loadEvents();
+};

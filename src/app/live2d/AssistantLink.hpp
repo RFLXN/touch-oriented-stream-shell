@@ -22,13 +22,17 @@
 //   waiting    답을 기다리는 중이라 보여 줄 자막이 아직 없는지(진행 중 표시를 띄울 때)
 //   caption, captionTranslation  지금 보여 줄 자막과 그 음성 번역(위 "자막")
 // 시그널
-//   emotion(emotion, gesture)  답에 감정·동작 태그가 나왔다(감정: neutral, happy, sad, angry, surprised, love, excited, gloomy, shy, thinking.
-//                              동작: nod, shake, tilt, bounce. 없으면 빈 문자열)
+//   emotion(emotion, gesture, moves)  답에 감정 태그나 몸짓이 나왔다(감정: neutral, happy, sad, angry, surprised, love, excited, gloomy, shy, thinking.
+//                              없으면 빈 문자열. `moves`는 몸짓 목록 `[{name, dir, amount, speed, repeat, hold}]`(`Live2DView.move`),
+//                              `gesture`는 예전 서버가 보내는 고개 동작 이름). 목소리로 읽는 답이면 그 태그 뒤 첫 문장의 소리가 들리기 시작할 때 낸다
+//                              (문장 뒤에 남은 것은 다 읽은 뒤). 목소리로 읽지 않으면 받는 즉시 낸다.
 //   replyStarted(), replyEnded()  답 만들기의 시작과 끝
 //   spokenDone()  목소리로 읽는 답의 마지막 문장까지 다 들렸다
 #pragma once
 
+#include <QJsonObject>
 #include <QMap>
+#include <QVariantList>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -76,7 +80,7 @@ signals:
     void textChanged();
     void translationChanged();
     void captionChanged();
-    void emotion(const QString &emotion, const QString &gesture);
+    void emotion(const QString &emotion, const QString &gesture, const QVariantList &moves);
     void replyStarted();
     void replyEnded();
     void spokenDone();
@@ -95,6 +99,8 @@ private:
     void setText(const QString &text);
     void setTranslation(const QString &translation);
     void checkDone();
+    void feel(const QJsonObject &msg);
+    void release(int upTo);
 
     bool m_active = false;
     bool m_connected = false;
@@ -109,6 +115,7 @@ private:
     QMap<int, Line> m_captionLines;
     QSet<int> m_started;
     QSet<int> m_ended;
+    QMultiMap<int, QJsonObject> m_moods;
     QString m_server;
     QString m_token;
     QWebSocket m_socket;

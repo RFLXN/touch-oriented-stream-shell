@@ -2,10 +2,10 @@
 // 모델은 영역 높이에 맞춰 전신이 들어오게 그린다(`zoom`, `offsetY`는 시험 모델 기준).
 // 시선: 화면을 누르고 있으면 손가락 쪽, 아니면 카메라가 찾은 얼굴 쪽(`FaceTracker`, `tracking`이 켜져 있을 때), 둘 다 없으면 정면을 본다.
 // 카메라가 켜져 있는 동안 오른쪽 위에 TRACKING 표시등을 켠다(얼굴을 찾으면 초록, 찾는 중이면 주황, 시작하지 못하면 빨강).
-// 표정과 동작: 어시스턴트 서버가 답에서 감정·동작 태그를 찾으면(`AssistantLink.emotion`) 모델의 표정을 바꾸고 고개 동작을 한다.
+// 표정과 몸짓: 어시스턴트 서버가 답에서 감정 태그나 몸짓([move: ...])을 찾으면(`AssistantLink.emotion`) 모델의 표정을 바꾸고 몸짓을 한다(`Live2DView.move`).
 //   감정에 맞는 표정은 모델의 표정 이름(`Live2DView.expressions`, VTube Studio 단축키 이름)에서 `moods`의 낱말로 찾는다. 맞는 표정이 없으면 표정을 지운다.
 //   표정 파일과 함께 표준 얼굴 파라미터로 기분(`Live2DView.mood`)도 바꾼다(입꼬리, 눈웃음, 눈썹). 표정 파일이 없는 모델도 얼굴이 바뀐다.
-//   태그에 동작이 없으면 감정에 따라 기본 동작(`gestures`)을 한다. 답이 끝나고 10초가 지나면 평소 얼굴로 돌아간다.
+//   몸짓이 없으면 감정에 따라 기본 고개 동작(`gestures`)을 한다. 목소리로 읽는 답이면 태그 뒤 첫 문장의 소리가 들릴 때 바뀐다. 답이 끝나고 10초가 지나면 평소 얼굴로 돌아간다.
 // 자막: 말풍선 두 개(`Bubble`, 꼬리까지 한 윤곽선)로 보여 준다. 이번 답의 사용자 말은 가운데 아래에서 올라오는 반전 색 말풍선(꼬리가 아래, 살짝 오른쪽)에 두고,
 //   답을 기다리는 동안의 진행 중 표시(점 셋)와 답의 자막(`AssistantLink.caption`)은 그 바로 위 가운데에서 내려오는 말풍선(꼬리가 위, 살짝 왼쪽)에 둔다.
 //   말풍선은 글에 맞춰 넓어진다. 답의 말풍선이 화면 높이의 32%를 넘으면 마지막 부분이 보이도록 아래에 맞춘다.
@@ -58,14 +58,19 @@ Item {
         }
         return ""
     }
-    function feel(emotion, gesture) {
+    function feel(emotion, gesture, moves) {
         if (emotion) {
             view.expression = expressionFor(emotion)
             view.mood = emotion === "neutral" ? "" : emotion
         }
-        const g = gesture || gestures[emotion] || ""
-        if (g)
-            view.gesture(g)
+        if (moves && moves.length) {
+            for (const m of moves)
+                view.move(m)
+        } else {
+            const g = gesture || gestures[emotion] || ""
+            if (g)
+                view.gesture(g)
+        }
         calm.stop()
         if (!link.replying && !link.speaking)
             calm.start()
@@ -76,7 +81,7 @@ Item {
     AssistantLink {
         id: link
         active: true
-        onEmotion: (emotion, gesture) => root.feel(emotion, gesture)
+        onEmotion: (emotion, gesture, moves) => root.feel(emotion, gesture, moves)
         onReplyStarted: {
             calm.stop()
             closing.stop()

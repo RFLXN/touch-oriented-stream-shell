@@ -35,6 +35,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(100);
 /// 한 번에 보낼 수 있는 말의 길이(서버 한도와 같다)
 const TEXT_LIMIT: usize = 4000;
+/// 이벤트 메시지의 최대 길이(서버 한도와 같다)
+const EVENT_LIMIT: usize = 1000;
 /// 캐릭터 설정의 한도(서버의 `character.py`와 같다): 카드, 첫 메시지, 리마인더 글자 수, 로어북 항목 수, 항목 내용 글자 수, 항목의 키워드 수와 길이
 const CARD_LIMIT: usize = 16000;
 const FIRST_LIMIT: usize = 2000;
@@ -342,6 +344,15 @@ impl Assistant {
     /// 대화를 처음부터 다시 시작한다(서버의 기록과 LLM 세션도 지운다).
     pub fn reset(&self) -> Result<(), String> {
         self.send(json!({ "type": "reset" }))
+    }
+
+    /// 이 PC에서 일어난 일을 숨은 시스템 메시지로 보낸다(`events`). 캐릭터가 먼저 말을 걸거나 넘긴다. 대화 기록에는 남지 않는다.
+    pub fn event(&self, text: &str) -> Result<(), String> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > EVENT_LIMIT {
+            return Err(format!("이벤트 메시지는 1~{EVENT_LIMIT}자여야 합니다"));
+        }
+        self.send(json!({ "type": "event", "text": text }))
     }
 
     /// 서버가 기억한 사실을 모두 지운다(대화 맥락은 남는다).

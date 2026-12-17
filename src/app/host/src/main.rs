@@ -34,6 +34,7 @@ mod commands;
 mod console;
 mod daemon;
 mod discord;
+mod events;
 mod jsonfile;
 mod link;
 mod managed;

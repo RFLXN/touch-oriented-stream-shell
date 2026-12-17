@@ -2,11 +2,13 @@
 #include "AssistantLink.hpp"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStringList>
 #include <QUrl>
 
+#include <climits>
 #include <cstdio>
 
 namespace {
@@ -92,6 +94,7 @@ void AssistantLink::message(const QString &text)
         m_done = !m_voice;
         m_lines = -1;
         m_captionLines.clear();
+        m_moods.clear();
         m_started.clear();
         m_ended.clear();
         setText(QString());
@@ -110,7 +113,11 @@ void AssistantLink::message(const QString &text)
         emit replyEnded();
         checkDone();
     } else if (type == QStringLiteral("emotion")) {
-        emit emotion(msg.value(QStringLiteral("emotion")).toString(), msg.value(QStringLiteral("gesture")).toString());
+        const int index = msg.value(QStringLiteral("index")).toInt();
+        if (m_voice && !m_done && msg.value(QStringLiteral("id")).toInteger(-1) == m_reply && !m_started.contains(index))
+            m_moods.insert(index, msg);
+        else
+            feel(msg);
     } else if (type == QStringLiteral("translation")) {
         const QString piece = msg.value(QStringLiteral("text")).toString().trimmed();
         if (!piece.isEmpty())
@@ -130,6 +137,7 @@ void AssistantLink::message(const QString &text)
         const int index = msg.value(QStringLiteral("index")).toInt();
         if (msg.value(QStringLiteral("state")).toString() == QStringLiteral("start")) {
             m_started.insert(index);
+            release(index);
             emit captionChanged();
         } else {
             m_started.insert(index);
@@ -168,8 +176,21 @@ void AssistantLink::checkDone()
     if (!m_voice || m_done || m_lines < 0 || m_ended.size() < m_lines)
         return;
     m_done = true;
+    release(INT_MAX);
     emit captionChanged();
     emit spokenDone();
+}
+
+void AssistantLink::feel(const QJsonObject &msg)
+{
+    emit emotion(msg.value(QStringLiteral("emotion")).toString(), msg.value(QStringLiteral("gesture")).toString(),
+                 msg.value(QStringLiteral("moves")).toArray().toVariantList());
+}
+
+void AssistantLink::release(int upTo)
+{
+    while (!m_moods.isEmpty() && m_moods.firstKey() <= upTo)
+        feel(m_moods.take(m_moods.firstKey()));
 }
 
 void AssistantLink::lost()
@@ -178,6 +199,7 @@ void AssistantLink::lost()
         std::fprintf(stderr, "[assistant] stage lost the server (%s)\n", qPrintable(m_socket.errorString()));
     setConnected(false);
     setReplying(false);
+    m_moods.clear();
     if (!m_done) {
         m_done = true;
         emit captionChanged();
