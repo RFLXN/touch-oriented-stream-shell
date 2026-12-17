@@ -325,7 +325,7 @@ impl Command {
         if self.state.is_empty() || !self.has_value() {
             return None;
         }
-        let (ok, out) = output(&self.state, STATE_WAIT).ok()?;
+        let (ok, out) = output(&self.state, STATE_WAIT, &[]).ok()?;
         let text = out.trim();
         match self.kind.as_str() {
             KIND_SWITCH => Some(f64::from(on_off(text).unwrap_or(ok))),
@@ -683,15 +683,21 @@ fn kill_group(child: &mut Child) {
 
 /// 상태 확인 커맨드를 실행해 (성공 여부, stdout 앞부분)을 반환한다(명령의 상태 확인과 같은 제한 시간. 어시스턴트 이벤트가 쓴다).
 pub(crate) fn state_output(line: &str) -> Result<(bool, String), String> {
-    output(line, STATE_WAIT)
+    output(line, STATE_WAIT, &[])
+}
+
+/// 스크립트를 환경 변수와 함께 실행해 (성공 여부, stdout 앞부분)을 반환한다(어시스턴트 이벤트의 메시지 스크립트가 쓴다).
+pub(crate) fn script_output(line: &str, wait: Duration, env: &[(&str, &str)]) -> Result<(bool, String), String> {
+    output(line, wait, env)
 }
 
 /// 커맨드를 실행해 (성공 여부, stdout 앞부분)을 반환한다.
 /// wait 내 미종료 시 프로세스 그룹 전체를 종료하고 실패를 반환하며,
 /// 메인 셸 종료 후 백그라운드 자식이 stdout 파이프를 잡고 있어도 0.5초 후 강제 종료해 읽은 출력을 반환한다.
-fn output(line: &str, wait: Duration) -> Result<(bool, String), String> {
+fn output(line: &str, wait: Duration, env: &[(&str, &str)]) -> Result<(bool, String), String> {
     let mut process = shell(line);
     process.stdout(Stdio::piped());
+    process.envs(env.iter().copied());
     own_group(&mut process);
     let mut child = process.spawn().map_err(|e| format!("실행 실패: {e}"))?;
     let mut pipe = child.stdout.take().ok_or("stdout 파이프를 열 수 없습니다")?;

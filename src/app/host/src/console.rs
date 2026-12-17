@@ -32,7 +32,9 @@
 //!   GET    /api/events                     어시스턴트 이벤트 목록(`events::status`: 각 이벤트와 마지막 값, 마지막으로 보낸 시각)
 //!   POST   /api/events                     이벤트 저장(`events::Event` 형식. `id`가 비어 있으면 새로 등록, 있으면 수정)
 //!   DELETE /api/events/<id>                이벤트 삭제
-//!   POST   /api/events/<id>/fire           지금 값으로 메시지를 만들어 바로 보내 보기(시험)
+//!   POST   /api/events/<id>/fire           지금 값으로 메시지를 만들어(스크립트가 있으면 실행해) 바로 보내 보기(시험) → `{"message": "<보낸 글>"}`
+//!   POST   /api/events/preview             저장하지 않은 이벤트(`events::Event` 형식)로 지금 보낼 메시지를 만들어 보기(보내지 않는다)
+//!                                          → `{"value": 지금 값 또는 null, "message": "<글>" 또는 null(스크립트가 보내지 않기로 함)}`
 //!   GET    /api/events/<id>/state          상태 확인 커맨드를 한 번 실행한 값 → `{"value": "on"|"off"|"<출력>" 또는 null}`
 //!   POST   /api/commands                   명령 등록 (commands::Command 형식, ID 자동 생성)
 //!   PUT    /api/commands/<id>              명령 수정 (ID 유지)
@@ -561,8 +563,18 @@ fn api(req: &Request, ctx: &Arc<Ctx>, cfg: &Config) -> ApiResult {
         ("POST", ["events", id, "fire"]) => {
             let e = crate::events::list(&ctx.dir).into_iter().find(|e| e.id == *id).ok_or((404, "등록되지 않은 이벤트입니다".to_string()))?;
             let now = crate::events::read(&e).unwrap_or_else(|| "?".into());
-            crate::events::send(&e.fill(&now, &now)).map_err(|e| (409, e))?;
-            done()
+            let text = e.compose(&now, &now).map_err(|why| (409, format!("스크립트가 실패했습니다: {why}")))?;
+            let text = text.ok_or((409, "스크립트가 보내지 않기로 했습니다(종료 코드가 0이 아니거나 메시지가 비었습니다)".to_string()))?;
+            crate::events::send(&text).map_err(|e| (409, e))?;
+            Ok(json!({ "ok": true, "message": text }))
+        }
+        ("POST", ["events", "preview"]) => {
+            let spec: crate::events::Event = serde_json::from_value(body()?).map_err(|e| bad(format!("이벤트 형식이 올바르지 않습니다: {e}")))?;
+            let e = spec.checked().map_err(bad)?;
+            let now = crate::events::read(&e);
+            let shown = now.clone().unwrap_or_else(|| "?".into());
+            let text = e.compose(&shown, &shown).map_err(|why| (409, format!("스크립트가 실패했습니다: {why}")))?;
+            Ok(json!({ "value": now, "message": text }))
         }
         ("GET", ["events", id, "state"]) => {
             let e = crate::events::list(&ctx.dir).into_iter().find(|e| e.id == *id).ok_or((404, "등록되지 않은 이벤트입니다".to_string()))?;

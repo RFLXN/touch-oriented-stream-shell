@@ -79,10 +79,12 @@
               <label class="field"><span>확인 주기 <i>(초, 2~3600)</i></span><input id="ev-every" type="number" min="2" max="3600" value="10"></label>
             </div>
             <label class="field"><span>상태 확인 커맨드 <i>(3초 안에 끝나야 함. 출력이 on/off이거나 종료 코드가 0이면 켜짐)</i></span><input id="ev-state" type="text" class="mono" spellcheck="false" placeholder="pgrep -x steam"></label>
-            <label class="field"><span>메시지 <i>(어시스턴트에게 보낼 상황 설명. {name}, {value}, {prev}를 바꿔 넣습니다)</i></span>
+            <label class="field"><span>메시지 <i>(어시스턴트에게 보낼 상황 설명. {name}, {value}, {prev}, {output}을 바꿔 넣습니다. 스크립트가 있으면 비워 둘 수 있고, 그러면 스크립트 출력을 그대로 보냅니다)</i></span>
               <textarea id="ev-message" rows="2" maxlength="1000" spellcheck="false" placeholder="사용자가 방금 Steam으로 게임을 켰다."></textarea></label>
+            <label class="field"><span>스크립트 <i>(선택. 보낼 때 실행해 출력을 {output}에 넣습니다. 환경 변수 TOSS_EVENT_NAME, TOSS_EVENT_VALUE, TOSS_EVENT_PREV를 받고 10초 안에 끝나야 하며, 종료 코드가 0이 아니면 보내지 않습니다)</i></span>
+              <textarea id="ev-script" class="mono" rows="2" maxlength="4000" spellcheck="false" placeholder="playerctl metadata --format '{{artist}} - {{title}}'"></textarea></label>
             <label class="field narrow"><span>다시 보내기 간격 <i>(초. 같은 이벤트를 이 시간 안에는 다시 보내지 않음)</i></span><input id="ev-cooldown" type="number" min="0" max="86400" value="600"></label>
-            <div class="actions"><span class="note grow" id="ev-note"></span><button type="button" id="ev-clear" class="key">새로 쓰기</button><button id="ev-save" class="key accent">등록</button></div>
+            <div class="actions"><span class="note grow" id="ev-note"></span><button type="button" id="ev-clear" class="key">새로 쓰기</button><button type="button" id="ev-preview" class="key" title="지금 값으로 메시지를 만들어 보여 줍니다(보내지 않습니다)">미리 보기</button><button id="ev-save" class="key accent">등록</button></div>
           </form>
         </div>
         <div id="a-prefs" class="sub" hidden>

@@ -871,7 +871,7 @@ function eventBox(s) {
         h("button", { class: "key", onclick: async () => {
           if (await ask("이벤트 삭제", e.name + " 이벤트를 삭제합니다.", "삭제")) eventAct("DELETE", "/api/events/" + e.id, null, "삭제됨: " + e.name);
         } }, "삭제"))),
-    h("div", { class: "sub" }, h("p", { class: "note" }, e.message)));
+    h("div", { class: "sub" }, e.message ? h("p", { class: "note" }, e.message) : null, e.script ? h("p", { class: "note mono" }, "스크립트: " + e.script) : null));
 }
 
 function drawEvents() {
@@ -881,12 +881,13 @@ function drawEvents() {
 
 function fillEvent(e) {
   eventEditing = e || null;
-  e = e || { name: "", when: "on", every: 10, state: "", message: "", cooldown: 600 };
+  e = e || { name: "", when: "on", every: 10, state: "", message: "", script: "", cooldown: 600 };
   $("ev-name").value = e.name;
   $("ev-when").value = e.when;
   $("ev-every").value = e.every;
   $("ev-state").value = e.state;
   $("ev-message").value = e.message;
+  $("ev-script").value = e.script || "";
   $("ev-cooldown").value = e.cooldown;
   $("ev-save").textContent = eventEditing ? "저장" : "등록";
   $("ev-note").textContent = eventEditing ? eventEditing.name + " 이벤트를 고치는 중입니다" : "";
@@ -902,18 +903,35 @@ $("ev-open").onclick = () => {
   }
 };
 $("ev-clear").onclick = () => fillEvent(null);
-$("ev-form").onsubmit = async (e) => {
-  e.preventDefault();
-  const body = {
+
+function eventForm() {
+  return {
     id: eventEditing ? eventEditing.id : "",
     name: $("ev-name").value,
     when: $("ev-when").value,
     every: Number($("ev-every").value),
     state: $("ev-state").value,
     message: $("ev-message").value,
+    script: $("ev-script").value,
     cooldown: Number($("ev-cooldown").value),
     enabled: eventEditing ? eventEditing.enabled : true,
   };
+}
+
+$("ev-preview").onclick = async () => {
+  $("ev-note").textContent = "메시지를 만드는 중입니다…";
+  try {
+    const r = await call("POST", "/api/events/preview", eventForm());
+    const value = r.value == null ? "확인 실패" : r.value === "" ? "(빈 출력)" : r.value;
+    $("ev-note").textContent = "지금 값: " + value + " · " + (r.message == null ? "스크립트가 보내지 않기로 했습니다" : "보낼 메시지: " + r.message);
+  } catch (err) {
+    $("ev-note").textContent = err.message;
+  }
+};
+
+$("ev-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = eventForm();
   try {
     await call("POST", "/api/events", body);
     toast(eventEditing ? "이벤트를 고쳤습니다" : "이벤트를 등록했습니다");

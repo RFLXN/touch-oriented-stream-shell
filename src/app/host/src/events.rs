@@ -4,11 +4,17 @@
 //!   state     상태 확인 커맨드(`sh -c`, 윈도우는 `cmd /C`). 명령의 상태 확인과 같은 방식으로 실행한다(3초 안에 끝나야 한다)
 //!   when      "on"(꺼짐 → 켜짐), "off"(켜짐 → 꺼짐), "change"(출력이 바뀔 때)
 //!             켜짐·꺼짐 판정은 명령의 스위치 상태와 같다: 출력이 on/1/true/yes면 켜짐, off/0/false/no면 꺼짐, 그 외는 종료 코드 0이면 켜짐
-//!   message   보낼 글(최대 1000자). `{name}`, `{value}`(지금 값), `{prev}`(이전 값)를 바꿔 넣는다
+//!   message   보낼 글(최대 1000자). `{name}`, `{value}`(지금 값), `{prev}`(이전 값), `{output}`(스크립트 출력)을 바꿔 넣는다.
+//!             스크립트가 있으면 비워 둘 수 있고, 그러면 스크립트 출력을 그대로 보낸다
+//!   script    (선택) 이벤트를 보낼 때 실행해 메시지에 넣을 내용을 만드는 셸 스크립트(예: 지금 재생 중인 곡의 제목과 아티스트).
+//!             `TOSS_EVENT_NAME`, `TOSS_EVENT_VALUE`, `TOSS_EVENT_PREV` 환경 변수를 받고 10초 안에 끝나야 한다.
+//!             종료 코드가 0이 아니거나 시간 안에 끝나지 않으면 이번에는 보내지 않는다(스크립트가 보낼지 말지 정할 수 있다).
+//!             출력은 앞뒤 공백을 지우고 1000자까지 쓴다
 //!   cooldown  같은 이벤트를 다시 보내기까지 최소 간격(초)
 //!   enabled   감시 여부
 //!
 //! 처음 실행한 결과는 기준으로만 삼고 보내지 않는다(커넥터를 띄울 때마다 이벤트가 나가지 않게). 상태 확인이 실패하면(시간 초과 등) 그 회차는 건너뛴다.
+//! 스크립트는 감시 스레드를 막지 않도록 따로 실행하며, 스크립트가 보내지 않기로 하면 다시 보내기 간격도 세지 않는다.
 //! 어시스턴트 서버에 연결되어 있지 않으면 보내지 않는다. 서버는 답을 만드는 중이거나 직전 이벤트에서 30초가 지나지 않았으면 이벤트를 버리고,
 //! 캐릭터는 말을 걸 만하지 않으면 넘길 수 있다(`[pass]`). 보낸 메시지는 대화 기록과 화면 어디에도 남지 않고 캐릭터의 답만 남는다.
 //!
@@ -34,6 +40,10 @@ const EVERY: (u64, u64) = (2, 3600);
 const COOLDOWN_MAX: u64 = 86400;
 /// "change" 이벤트에서 비교하고 메시지에 넣는 출력의 최대 길이
 const VALUE_MAX: usize = 200;
+/// 메시지 스크립트의 길이와 제한 시간, 메시지에 넣는 출력의 최대 길이
+const SCRIPT_MAX: usize = 4000;
+const SCRIPT_WAIT: Duration = Duration::from_secs(10);
+const OUTPUT_MAX: usize = 1000;
 pub const WHEN: [&str; 3] = ["on", "off", "change"];
 
 /// 이벤트 하나
@@ -47,7 +57,10 @@ pub struct Event {
     pub every: u64,
     #[serde(default = "default_when")]
     pub when: String,
+    #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub script: String,
     #[serde(default = "default_cooldown")]
     pub cooldown: u64,
     #[serde(default = "default_enabled")]
@@ -74,6 +87,7 @@ impl Event {
         e.name = e.name.trim().to_string();
         e.state = e.state.trim().to_string();
         e.message = e.message.trim().to_string();
+        e.script = e.script.trim().to_string();
         e.when = e.when.trim().to_ascii_lowercase();
         if e.name.is_empty() || e.name.chars().count() > NAME_MAX {
             return Err(format!("이름은 1~{NAME_MAX}자여야 합니다"));
@@ -81,8 +95,14 @@ impl Event {
         if e.state.is_empty() || e.state.chars().count() > STATE_MAX {
             return Err(format!("상태 확인 커맨드는 1~{STATE_MAX}자여야 합니다"));
         }
-        if e.message.is_empty() || e.message.chars().count() > MESSAGE_MAX {
-            return Err(format!("메시지는 1~{MESSAGE_MAX}자여야 합니다"));
+        if e.message.chars().count() > MESSAGE_MAX {
+            return Err(format!("메시지는 {MESSAGE_MAX}자 이하여야 합니다"));
+        }
+        if e.script.chars().count() > SCRIPT_MAX {
+            return Err(format!("스크립트는 {SCRIPT_MAX}자 이하여야 합니다"));
+        }
+        if e.message.is_empty() && e.script.is_empty() {
+            return Err("메시지와 스크립트 중 하나는 써야 합니다".into());
         }
         if !WHEN.contains(&e.when.as_str()) {
             return Err(format!("조건은 {} 중 하나여야 합니다", WHEN.join(", ")));
@@ -99,9 +119,44 @@ impl Event {
         Ok(e)
     }
 
-    /// 보낼 메시지: `{name}`, `{value}`, `{prev}`를 바꿔 넣는다.
-    pub fn fill(&self, value: &str, prev: &str) -> String {
-        self.message.replace("{name}", &self.name).replace("{value}", value).replace("{prev}", prev)
+    /// 메시지 틀에 `{name}`, `{value}`, `{prev}`, `{output}`을 바꿔 넣는다(메시지가 비어 있으면 출력만). 바꿔 넣은 값 안의 `{...}`는 다시 바꾸지 않는다.
+    pub fn fill(&self, value: &str, prev: &str, output: &str) -> String {
+        let template = if self.message.is_empty() { "{output}" } else { &self.message };
+        let slots = [("{name}", self.name.as_str()), ("{value}", value), ("{prev}", prev), ("{output}", output)];
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some(at) = rest.find('{') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            match slots.iter().find(|(k, _)| rest.starts_with(k)) {
+                Some((k, v)) => {
+                    out.push_str(v);
+                    rest = &rest[k.len()..];
+                }
+                None => {
+                    out.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// 보낼 메시지를 만든다. 스크립트가 있으면 실행해 출력을 넣는다. 스크립트가 보내지 않기로 했거나(종료 코드가 0이 아님) 메시지가 비면 Ok(None).
+    pub fn compose(&self, value: &str, prev: &str) -> Result<Option<String>, String> {
+        let output = if self.script.is_empty() {
+            String::new()
+        } else {
+            let env = [("TOSS_EVENT_NAME", self.name.as_str()), ("TOSS_EVENT_VALUE", value), ("TOSS_EVENT_PREV", prev)];
+            let (ok, out) = commands::script_output(&self.script, SCRIPT_WAIT, &env)?;
+            if !ok {
+                return Ok(None);
+            }
+            out.trim().chars().take(OUTPUT_MAX).collect()
+        };
+        let text: String = self.fill(value, prev, &output).trim().chars().take(MESSAGE_MAX).collect();
+        Ok((!text.is_empty()).then_some(text))
     }
 }
 
@@ -215,6 +270,7 @@ struct Seen {
     checked: Option<Instant>,
     fired: Option<Instant>,
     sent: Option<SystemTime>,
+    busy: bool,
 }
 
 static SEEN: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
@@ -264,17 +320,30 @@ pub fn spawn(dir: PathBuf) {
             if !triggers(&e.when, &prev, &value) {
                 continue;
             }
-            if s.fired.is_some_and(|t| t.elapsed() < Duration::from_secs(e.cooldown)) {
+            if s.busy || s.fired.is_some_and(|t| t.elapsed() < Duration::from_secs(e.cooldown)) {
                 continue;
             }
-            match send(&e.fill(&value, &prev)) {
-                Ok(()) => {
-                    s.fired = Some(Instant::now());
-                    s.sent = Some(SystemTime::now());
-                    eprintln!("어시스턴트 이벤트를 보냈습니다: {}", e.name);
+            s.busy = true;
+            drop(guard);
+            thread::spawn(move || {
+                let sent = match e.compose(&value, &prev) {
+                    Ok(Some(text)) => send(&text).map_err(|why| eprintln!("어시스턴트 이벤트를 보내지 못했습니다({}): {why}", e.name)).is_ok(),
+                    Ok(None) => false,
+                    Err(why) => {
+                        eprintln!("어시스턴트 이벤트의 스크립트가 실패했습니다({}): {why}", e.name);
+                        false
+                    }
+                };
+                let mut guard = SEEN.lock().unwrap();
+                if let Some(s) = guard.as_mut().and_then(|m| m.get_mut(&e.id)) {
+                    s.busy = false;
+                    if sent {
+                        s.fired = Some(Instant::now());
+                        s.sent = Some(SystemTime::now());
+                        eprintln!("어시스턴트 이벤트를 보냈습니다: {}", e.name);
+                    }
                 }
-                Err(why) => eprintln!("어시스턴트 이벤트를 보내지 못했습니다({}): {why}", e.name),
-            }
+            });
         }
         thread::sleep(Duration::from_secs(1));
     });
@@ -285,7 +354,7 @@ mod tests {
     use super::*;
 
     fn event(when: &str) -> Event {
-        Event { id: String::new(), name: "게임".into(), state: "pgrep -x steam".into(), every: 10, when: when.into(), message: "{name}: {prev} → {value}".into(), cooldown: 600, enabled: true }
+        Event { id: String::new(), name: "게임".into(), state: "pgrep -x steam".into(), every: 10, when: when.into(), message: "{name}: {prev} → {value}".into(), script: String::new(), cooldown: 600, enabled: true }
     }
 
     #[test]
@@ -295,13 +364,17 @@ mod tests {
         assert!(Event { when: "maybe".into(), ..event("on") }.checked().is_err());
         assert!(Event { every: 1, ..event("on") }.checked().is_err());
         assert!(Event { message: " ".into(), ..event("on") }.checked().is_err());
+        assert!(Event { message: " ".into(), script: "echo hi".into(), ..event("on") }.checked().is_ok());
         assert!(Event { state: "".into(), ..event("on") }.checked().is_err());
         assert!(Event { id: "bad id".into(), ..event("on") }.checked().is_err());
     }
 
     #[test]
     fn fills_the_message() {
-        assert_eq!(event("change").fill("b", "a"), "게임: a → b");
+        assert_eq!(event("change").fill("b", "a", ""), "게임: a → b");
+        let e = Event { message: "{output} / {nope} {value}".into(), ..event("change") };
+        assert_eq!(e.fill("v", "p", "{value}"), "{value} / {nope} v");
+        assert_eq!(Event { message: String::new(), ..event("on") }.fill("v", "p", "곡"), "곡");
     }
 
     #[test]
@@ -333,5 +406,15 @@ mod tests {
         assert_eq!(read(&on).as_deref(), Some("on"));
         assert_eq!(read(&Event { state: "false".into(), ..event("on") }).as_deref(), Some("off"));
         assert_eq!(read(&Event { state: "echo hello".into(), ..event("change") }).as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn composes_with_the_script_output() {
+        let e = Event { message: "곡이 바뀌었다: {output}".into(), script: "printf '%s|%s|%s\\n' \"$TOSS_EVENT_NAME\" \"$TOSS_EVENT_PREV\" \"$TOSS_EVENT_VALUE\"".into(), ..event("change") };
+        assert_eq!(e.compose("b", "a").unwrap().as_deref(), Some("곡이 바뀌었다: 게임|a|b"));
+        assert_eq!(Event { message: String::new(), script: "echo '  노래  '".into(), ..event("on") }.compose("on", "off").unwrap().as_deref(), Some("노래"));
+        assert_eq!(Event { script: "echo no; exit 1".into(), ..event("on") }.compose("on", "off").unwrap(), None);
+        assert_eq!(Event { message: String::new(), script: "true".into(), ..event("on") }.compose("on", "off").unwrap(), None);
+        assert_eq!(event("on").compose("on", "off").unwrap().as_deref(), Some("게임: off → on"));
     }
 }
